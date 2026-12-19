@@ -10,7 +10,9 @@ use i_overlay::float::simplify::SimplifyShape;
 
 use crate::CANVAS_SIZE;
 use crate::document::{Background, Document};
-use crate::export_common::{ExportOptions, cell_shape, export_view_box};
+use crate::export_common::{
+    ExportOptions, PathCmd, cell_shape, contour_path, export_view_box, typical_cell_size,
+};
 use crate::geometry::{Point, polygon_signed_area};
 use crate::grids::{Cell, generate_cells};
 
@@ -49,6 +51,28 @@ fn union_polygons(polys: Vec<Vec<Point>>) -> Vec<Vec<Vec<Point>>> {
     contours.simplify_shape(FillRule::NonZero)
 }
 
+/// パス命令列を SVG の `d` 属性文字列へ追記する。
+fn append_path_data(d: &mut String, cmds: &[PathCmd]) {
+    for cmd in cmds {
+        if !d.is_empty() {
+            d.push(' ');
+        }
+        let _ = match *cmd {
+            PathCmd::MoveTo(p) => write!(d, "M{},{}", format_coord(p[0]), format_coord(p[1])),
+            PathCmd::LineTo(p) => write!(d, "L{},{}", format_coord(p[0]), format_coord(p[1])),
+            PathCmd::QuadTo(c, p) => write!(
+                d,
+                "Q{},{} {},{}",
+                format_coord(c[0]),
+                format_coord(c[1]),
+                format_coord(p[0]),
+                format_coord(p[1])
+            ),
+            PathCmd::Close => write!(d, "Z"),
+        };
+    }
+}
+
 /// `#rrggbb` から SVG の要素 ID（`color-rrggbb`）を作る。
 fn color_id(color: &str) -> String {
     let hex: String = color
@@ -75,6 +99,11 @@ pub fn render_svg_from_cells_with_options(
     }
 
     let vb = export_view_box(doc, cells, &options);
+    let radius = if options.corner > 0.0 {
+        options.corner.min(crate::export_common::MAX_CORNER) * typical_cell_size(cells)
+    } else {
+        0.0
+    };
     let (vx, vy, vs) = (format_coord(vb.x), format_coord(vb.y), format_coord(vb.side));
     let size = format_coord(CANVAS_SIZE);
     let mut svg = String::with_capacity(4096);
@@ -108,22 +137,7 @@ pub fn render_svg_from_cells_with_options(
             let mut d = String::new();
             for shape in &shapes {
                 for contour in shape {
-                    if contour.len() < 3 {
-                        continue;
-                    }
-                    if !d.is_empty() {
-                        d.push(' ');
-                    }
-                    let _ = write!(
-                        d,
-                        "M{},{}",
-                        format_coord(contour[0][0]),
-                        format_coord(contour[0][1])
-                    );
-                    for pt in &contour[1..] {
-                        let _ = write!(d, " L{},{}", format_coord(pt[0]), format_coord(pt[1]));
-                    }
-                    d.push_str(" Z");
+                    append_path_data(&mut d, &contour_path(contour, radius));
                 }
             }
             if !d.is_empty() {
@@ -143,6 +157,12 @@ pub fn render_svg_from_cells_with_options(
                     continue;
                 }
                 let pts = cell_shape(&cell.points, options.gap);
+                if radius > 0.0 {
+                    let mut d = String::new();
+                    append_path_data(&mut d, &contour_path(&pts, radius));
+                    let _ = writeln!(svg, r#"    <path d="{d}" />"#);
+                    continue;
+                }
                 svg.push_str(r#"    <polygon points=""#);
                 for (i, pt) in pts.iter().enumerate() {
                     if i > 0 {

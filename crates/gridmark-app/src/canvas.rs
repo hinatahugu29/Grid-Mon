@@ -6,6 +6,8 @@ use eframe::egui::{
 use gridmark_core::document::{Background, Document, Fills, Symmetry, flood_fill, symmetry_points};
 use gridmark_core::geometry::{CellRenderMesh, Point, SpatialIndex, parse_hex_color};
 use gridmark_core::grids::Cell;
+use gridmark_core::geometry::polygon_centroid;
+use gridmark_core::selection::{SelectionTransform, select_in_rect, transform_selection};
 use gridmark_core::shapes::{ShapeKind, shape_cell_indices};
 use gridmark_core::{CANVAS_CENTER, CANVAS_SIZE};
 
@@ -18,6 +20,36 @@ pub enum PaintTool {
     Line,
     Rect,
     Ellipse,
+    /// 範囲選択（ドラッグで選択、選択内からドラッグで移動、Ctrl+ドラッグで複製）。
+    Select,
+}
+
+/// 選択ツールのドラッグ状態。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SelectDrag {
+    /// 矩形で範囲を選択中。
+    Selecting { start: Point },
+    /// 選択範囲を移動中（duplicate なら複製）。
+    Moving { start: Point, duplicate: bool },
+}
+
+/// 下絵の描画情報。
+#[derive(Debug, Clone, Copy)]
+pub struct UnderlayView {
+    pub texture: egui::TextureId,
+    pub aspect: f32,
+    pub opacity: f32,
+}
+
+const SELECTION_ACCENT: Color32 = Color32::from_rgb(56, 189, 248);
+
+/// 始点セルの重心から終点セルの重心へのベクトル（格子に沿った移動量）を返す。
+fn snapped_offset(cells: &[Cell], spatial: &SpatialIndex, start: Point, end: Point) -> Option<(f64, f64)> {
+    let a = spatial.hit_test(start, cells)?;
+    let b = spatial.hit_test(end, cells)?;
+    let ca = polygon_centroid(&cells[a].points);
+    let cb = polygon_centroid(&cells[b].points);
+    Some((cb[0] - ca[0], cb[1] - ca[1]))
 }
 
 impl PaintTool {
@@ -87,6 +119,9 @@ pub struct CanvasState<'a> {
     pub last_paint_pos: &'a mut Option<Point>,
     /// 図形ツールのドラッグ始点と、消去モードかどうか。
     pub shape_start: &'a mut Option<(Point, bool)>,
+    pub selection: &'a mut Vec<usize>,
+    pub select_drag: &'a mut Option<SelectDrag>,
+    pub underlay: Option<UnderlayView>,
 }
 
 /// キャンバスを描画し、ズーム・パン・スポイト・クリック／ドラッグ補間塗りを処理する。
@@ -233,6 +268,63 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
                 result.stroke_ended = true;
             }
         }
+    } else if state.tool == PaintTool::Select {
+        // 4-D. 範囲選択・移動・複製
+        if response.clicked_by(PointerButton::Secondary) {
+            state.selection.clear();
+        }
+        let command_held = ui.input(|i| i.modifiers.command);
+        let is_dragging = !is_panning && (response.hovered() || response.dragged()) && primary_down;
+        if is_dragging && let Some(pos) = pointer_pos {
+            let pt = to_canvas(pos);
+            if state.select_drag.is_none() {
+                let on_selection = state
+                    .spatial
+                    .hit_test(pt, state.cells)
+                    .is_some_and(|i| state.selection.contains(&i));
+                *state.select_drag = Some(if on_selection {
+                    SelectDrag::Moving {
+                        start: pt,
+                        duplicate: command_held,
+                    }
+                } else {
+                    SelectDrag::Selecting { start: pt }
+                });
+                result.stroke_started = true;
+            }
+            *state.last_paint_pos = Some(pt);
+        } else if !primary_down && let Some(drag) = state.select_drag.take() {
+            let end = state.last_paint_pos.take();
+            match drag {
+                SelectDrag::Selecting { start } => {
+                    *state.selection =
+                        select_in_rect(state.cells, state.spatial, start, end.unwrap_or(start));
+                }
+                SelectDrag::Moving { start, duplicate } => {
+                    if let Some((dx, dy)) =
+                        snapped_offset(state.cells, state.spatial, start, end.unwrap_or(start))
+                        && (dx.abs() > 1e-9 || dy.abs() > 1e-9)
+                    {
+                        let (fills, selection) = transform_selection(
+                            state.cells,
+                            state.spatial,
+                            &state.doc.fills,
+                            state.selection,
+                            SelectionTransform::Translate(dx, dy),
+                            duplicate,
+                        );
+                        if fills != state.doc.fills {
+                            *state.stroke_snapshot =
+                                Some(std::mem::replace(&mut state.doc.fills, fills));
+                            *state.stroke_changed = true;
+                            result.modified = true;
+                        }
+                        *state.selection = selection;
+                    }
+                }
+            }
+            result.stroke_ended = true;
+        }
     } else if let Some(kind) = state.tool.shape_kind() {
         // 4-C. 図形ツール（ドラッグで範囲を決め、離した時点で一括確定）
         let is_dragging_shape = !is_panning
@@ -349,6 +441,23 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
     let canvas_painter = ui.painter_at(canvas_rect.intersect(outer_rect));
     draw_background(&canvas_painter, canvas_rect, state.doc.background);
 
+    // 5-1b. 下絵（キャンバスに収まるよう縦横比を保って中央に配置）
+    if let Some(u) = state.underlay {
+        let side = canvas_rect.width();
+        let size = if u.aspect >= 1.0 {
+            Vec2::new(side, side / u.aspect)
+        } else {
+            Vec2::new(side * u.aspect, side)
+        };
+        let rect = Rect::from_center_size(canvas_rect.center(), size);
+        canvas_painter.image(
+            u.texture,
+            rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::from_white_alpha((u.opacity.clamp(0.0, 1.0) * 255.0) as u8),
+        );
+    }
+
     // 5-2. 塗り済みセルを単一メッシュで GPU へ一括投入
     let mut fill_mesh = Mesh::default();
     for (cell, mesh) in state.cells.iter().zip(state.meshes.iter()) {
@@ -365,8 +474,9 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
         canvas_painter.add(Shape::mesh(fill_mesh));
     }
 
-    // 5-3. ホバープレビュー（パン中・ドラッグ中でないとき）
+    // 5-3. ホバープレビュー（パン中・ドラッグ中でないとき、選択ツール以外）
     if response.hovered()
+        && state.tool != PaintTool::Select
         && !is_panning
         && !space_held
         && !primary_down
@@ -458,6 +568,92 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
                     })
                     .collect();
                 canvas_painter.add(Shape::closed_line(pts, outline));
+            }
+        }
+    }
+
+    // 5-3c. 選択範囲の表示と、移動・矩形選択中のプレビュー
+    if state.tool == PaintTool::Select || !state.selection.is_empty() {
+        let mut shown_selection: Option<Vec<usize>> = None;
+        match (*state.select_drag, *state.last_paint_pos) {
+            (Some(SelectDrag::Selecting { start }), Some(end)) => {
+                let a = to_screen([start[0] as f32, start[1] as f32]);
+                let b = to_screen([end[0] as f32, end[1] as f32]);
+                let r = Rect::from_two_pos(a, b);
+                canvas_painter.rect_filled(r, 0.0, SELECTION_ACCENT.gamma_multiply(0.12));
+                canvas_painter.rect_stroke(
+                    r,
+                    0.0,
+                    Stroke::new(1.0, SELECTION_ACCENT),
+                    egui::StrokeKind::Middle,
+                );
+            }
+            (Some(SelectDrag::Moving { start, duplicate }), Some(end)) => {
+                if let Some((dx, dy)) = snapped_offset(state.cells, state.spatial, start, end) {
+                    let (fills, selection) = transform_selection(
+                        state.cells,
+                        state.spatial,
+                        &state.doc.fills,
+                        state.selection,
+                        SelectionTransform::Translate(dx, dy),
+                        duplicate,
+                    );
+                    // 移動元を暗くし、移動先の色を重ねて表示する
+                    let mut mesh = Mesh::default();
+                    if !duplicate {
+                        for &idx in state.selection.iter() {
+                            if state.doc.fills.contains_key(&state.cells[idx].id) {
+                                append_cell_mesh(
+                                    &mut mesh,
+                                    &state.meshes[idx],
+                                    Color32::from_black_alpha(140),
+                                    to_screen,
+                                );
+                            }
+                        }
+                    }
+                    for &idx in &selection {
+                        if let Some([r, g, b, a]) =
+                            fills.get(&state.cells[idx].id).and_then(|h| parse_hex_color(h))
+                        {
+                            append_cell_mesh(
+                                &mut mesh,
+                                &state.meshes[idx],
+                                Color32::from_rgba_unmultiplied(r, g, b, a),
+                                to_screen,
+                            );
+                        }
+                    }
+                    if !mesh.is_empty() {
+                        canvas_painter.add(Shape::mesh(mesh));
+                    }
+                    shown_selection = Some(selection);
+                }
+            }
+            _ => {}
+        }
+        let sel = shown_selection.as_deref().unwrap_or(state.selection.as_slice());
+        if !sel.is_empty() {
+            let mut tint = Mesh::default();
+            for &idx in sel {
+                append_cell_mesh(
+                    &mut tint,
+                    &state.meshes[idx],
+                    SELECTION_ACCENT.gamma_multiply(0.18),
+                    to_screen,
+                );
+            }
+            canvas_painter.add(Shape::mesh(tint));
+            let stroke = Stroke::new(1.5, SELECTION_ACCENT);
+            for &idx in sel {
+                let pts: Vec<Pos2> = state.meshes[idx]
+                    .vertices
+                    .iter()
+                    .map(|&v| to_screen(v))
+                    .collect();
+                if pts.len() >= 3 {
+                    canvas_painter.add(Shape::closed_line(pts, stroke));
+                }
             }
         }
     }

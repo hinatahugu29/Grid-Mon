@@ -6,6 +6,9 @@ mod autosave;
 mod canvas;
 mod i18n;
 mod panel;
+mod settings;
+mod underlay;
+mod variations;
 
 use eframe::egui;
 

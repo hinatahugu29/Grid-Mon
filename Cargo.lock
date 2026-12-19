@@ -1355,6 +1355,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "gridmark-core",
+ "image",
  "rfd",
  "serde",
  "serde_json",
@@ -1603,6 +1604,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

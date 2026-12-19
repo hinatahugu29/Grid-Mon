@@ -1,11 +1,13 @@
 //! Grid-Mon コアライブラリ（GUI非依存）。
 
+pub mod color;
 pub mod document;
 pub mod export_common;
 pub mod export_png;
 pub mod export_svg;
 pub mod geometry;
 pub mod grids;
+pub mod selection;
 pub mod shapes;
 
 /// 論理キャンバスサイズ（SVG 準拠 1000 x 1000）。

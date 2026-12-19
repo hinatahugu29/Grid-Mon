@@ -6,7 +6,10 @@ use std::path::Path;
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
 
 use crate::document::{Background, Document};
-use crate::export_common::{ExportOptions, cell_shape, export_view_box};
+use crate::export_common::{
+    ExportOptions, MAX_CORNER, PathCmd, cell_shape, contour_path, export_view_box,
+    typical_cell_size,
+};
 use crate::geometry::parse_hex_color;
 use crate::grids::{Cell, generate_cells};
 
@@ -38,6 +41,7 @@ pub fn render_png_bytes_with_options(
         Pixmap::new(size, size).ok_or_else(|| "PNG バッファの確保に失敗しました".to_string())?;
 
     let vb = export_view_box(doc, cells, options);
+    let radius = options.corner.clamp(0.0, MAX_CORNER) * typical_cell_size(cells);
     let scale = (size as f64 / vb.side) as f32;
     let transform = Transform::from_row(
         scale,
@@ -72,11 +76,16 @@ pub fn render_png_bytes_with_options(
         let pts = cell_shape(&cell.points, options.gap);
 
         let mut pb = PathBuilder::new();
-        pb.move_to(pts[0][0] as f32, pts[0][1] as f32);
-        for pt in &pts[1..] {
-            pb.line_to(pt[0] as f32, pt[1] as f32);
+        for cmd in contour_path(&pts, radius) {
+            match cmd {
+                PathCmd::MoveTo(p) => pb.move_to(p[0] as f32, p[1] as f32),
+                PathCmd::LineTo(p) => pb.line_to(p[0] as f32, p[1] as f32),
+                PathCmd::QuadTo(c, p) => {
+                    pb.quad_to(c[0] as f32, c[1] as f32, p[0] as f32, p[1] as f32)
+                }
+                PathCmd::Close => pb.close(),
+            }
         }
-        pb.close();
 
         let Some(path) = pb.finish() else {
             continue;

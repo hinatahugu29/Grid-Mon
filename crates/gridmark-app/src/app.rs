@@ -21,18 +21,27 @@ use gridmark_core::geometry::{
     parse_hex_color,
 };
 use gridmark_core::grids::{Cell, GridParams, generate_cells};
+use gridmark_core::selection::{
+    SelectionClipboard, SelectionTransform, copy_selection, erase_selection, paste_clipboard,
+    transform_selection, typical_cell_size,
+};
+use gridmark_core::color::{ColorVariation, apply_variation};
 
 use crate::autosave;
-use crate::canvas::{CanvasState, CanvasView, PaintTool, show_canvas};
+use crate::canvas::{CanvasState, CanvasView, PaintTool, SelectDrag, UnderlayView, show_canvas};
 use crate::i18n;
 use crate::panel::{PALETTE_PRESETS, PanelState, show_panel};
+use crate::settings::AppSettings;
+use crate::underlay::Underlay;
+use crate::variations::show_variations_window;
 
 /// 未保存確認ダイアログ後に実行する保留アクション。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum PendingAction {
     NewDocument,
     LoadSample,
     OpenDocument,
+    OpenPath(PathBuf),
     CloseApp,
 }
 
@@ -90,6 +99,17 @@ pub struct GridMarkApp {
     last_paint_pos: Option<Point>,
     shape_start: Option<(Point, bool)>,
 
+    // 範囲選択
+    selection: Vec<usize>,
+    selection_grid: GridParams,
+    select_drag: Option<SelectDrag>,
+    clipboard: SelectionClipboard,
+
+    // 設定・下絵・ウィンドウ
+    settings: AppSettings,
+    underlay: Option<Underlay>,
+    show_variations: bool,
+
     // ファイル・未保存・自動保存管理
     current_path: Option<PathBuf>,
     dirty: bool,
@@ -120,6 +140,7 @@ impl GridMarkApp {
         };
 
         let cache = GridCache::build(&doc.grid);
+        let doc_grid_for_selection = doc.grid.clone();
 
         Self {
             doc,
@@ -138,6 +159,13 @@ impl GridMarkApp {
             stroke_changed: false,
             last_paint_pos: None,
             shape_start: None,
+            selection: Vec::new(),
+            selection_grid: doc_grid_for_selection,
+            select_drag: None,
+            clipboard: SelectionClipboard::default(),
+            settings: AppSettings::load(),
+            underlay: None,
+            show_variations: false,
             current_path: None,
             dirty: false,
             autosave_pending: false,
@@ -335,34 +363,151 @@ impl GridMarkApp {
                     .add_filter("Grid-Mon ドキュメント", &["json"])
                     .pick_file()
                 {
-                    match Document::load_from_file(&path) {
-                        Ok(loaded) => {
-                            self.doc = loaded;
-                            self.cache.ensure_up_to_date(&self.doc.grid);
-                            self.history.clear();
-                            self.density_session = None;
-                            self.view.reset();
-                            self.current_path = Some(path.clone());
-                            self.dirty = false;
-                            self.flush_autosave_now();
-                            self.status_message = Some(format!(
-                                "読み込みました: {}",
-                                path.file_name()
-                                    .and_then(|s| s.to_str())
-                                    .unwrap_or("document.json")
-                            ));
-                        }
-                        Err(err) => {
-                            self.status_message = Some(format!("読込エラー: {err}"));
-                        }
-                    }
+                    self.open_path(path);
                 }
+            }
+            PendingAction::OpenPath(path) => {
+                self.open_path(path);
             }
             PendingAction::CloseApp => {
                 self.flush_autosave_now();
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+        }
+    }
+
+    fn open_path(&mut self, path: PathBuf) {
+        match Document::load_from_file(&path) {
+            Ok(loaded) => {
+                self.doc = loaded;
+                self.cache.ensure_up_to_date(&self.doc.grid);
+                self.history.clear();
+                self.density_session = None;
+                self.view.reset();
+                self.current_path = Some(path.clone());
+                self.dirty = false;
+                self.flush_autosave_now();
+                self.settings.push_recent_file(&path);
+                self.settings.save();
+                self.status_message = Some(format!(
+                    "読み込みました: {}",
+                    path.file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("document.json")
+                ));
+            }
+            Err(err) => {
+                if !path.exists() {
+                    self.settings.remove_recent_file(&path);
+                    self.settings.save();
+                }
+                self.status_message = Some(format!("読込エラー: {err}"));
+            }
+        }
+    }
+
+    // ---- 範囲選択の操作 ----
+
+    fn apply_selection_transform(&mut self, transform: SelectionTransform) {
+        if self.selection.is_empty() {
+            return;
+        }
+        let (fills, selection) = transform_selection(
+            &self.cache.cells,
+            &self.cache.spatial,
+            &self.doc.fills,
+            &self.selection,
+            transform,
+            false,
+        );
+        if fills != self.doc.fills {
+            self.history.push(self.doc.clone());
+            self.doc.fills = fills;
+            self.mark_dirty();
+        }
+        self.selection = selection;
+    }
+
+    fn nudge_selection(&mut self, dx: f64, dy: f64) {
+        let step = typical_cell_size(&self.cache.cells);
+        self.apply_selection_transform(SelectionTransform::Translate(dx * step, dy * step));
+    }
+
+    fn delete_selection(&mut self) {
+        let prev = self.doc.clone();
+        if erase_selection(&self.cache.cells, &mut self.doc.fills, &self.selection) {
+            self.history.push(prev);
+            self.mark_dirty();
+            self.status_message = Some("選択範囲を削除しました".to_string());
+        }
+    }
+
+    fn select_all(&mut self) {
+        self.selection = (0..self.cache.cells.len()).collect();
+        self.tool = PaintTool::Select;
+    }
+
+    fn copy_selection(&mut self, cut: bool) {
+        if self.selection.is_empty() {
+            return;
+        }
+        self.clipboard = copy_selection(&self.cache.cells, &self.doc.fills, &self.selection);
+        if cut {
+            self.delete_selection();
+            self.status_message = Some("選択範囲を切り取りました".to_string());
+        } else {
+            self.status_message = Some(format!(
+                "{} セルをコピーしました",
+                self.clipboard.colored.len()
+            ));
+        }
+    }
+
+    fn paste(&mut self) {
+        if self.clipboard.is_empty() {
+            return;
+        }
+        let (fills, selection) = paste_clipboard(
+            &self.cache.cells,
+            &self.cache.spatial,
+            &self.doc.fills,
+            &self.clipboard,
+        );
+        if fills != self.doc.fills {
+            self.history.push(self.doc.clone());
+            self.doc.fills = fills;
+            self.mark_dirty();
+        }
+        self.selection = selection;
+        self.tool = PaintTool::Select;
+        self.status_message =
+            Some("同じ位置に貼り付けました（ドラッグで移動できます）".to_string());
+    }
+
+    fn apply_color_variation(&mut self, variation: ColorVariation) {
+        let fills = apply_variation(&self.doc.fills, &self.cache.cells, variation);
+        if fills != self.doc.fills {
+            self.history.push(self.doc.clone());
+            self.doc.fills = fills;
+            self.mark_dirty();
+            self.status_message = Some("配色バリエーションを適用しました".to_string());
+        }
+    }
+
+    fn load_underlay(&mut self, ctx: &egui::Context) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("画像", &["png", "jpg", "jpeg"])
+            .pick_file()
+        else {
+            return;
+        };
+        match Underlay::load(ctx, &path) {
+            Ok(u) => {
+                self.status_message = Some(format!("下絵を読み込みました: {}", u.name));
+                self.underlay = Some(u);
+            }
+            Err(err) => self.status_message = Some(format!("下絵の読込エラー: {err}")),
         }
     }
 
@@ -385,6 +530,8 @@ impl GridMarkApp {
                 self.current_path = Some(path.clone());
                 self.dirty = false;
                 self.flush_autosave_now();
+                self.settings.push_recent_file(&path);
+                self.settings.save();
                 self.status_message = Some(format!(
                     "保存しました: {}",
                     path.file_name()
@@ -510,6 +657,16 @@ impl GridMarkApp {
         let mut act_zoom_factor: Option<f32> = None;
         let mut act_palette_idx: Option<usize> = None;
         let mut act_toggle_help = false;
+        let mut act_select_tool = false;
+        let mut act_sel_transform: Option<SelectionTransform> = None;
+        let mut act_sel_delete = false;
+        let mut act_sel_clear = false;
+        let mut act_sel_all = false;
+        let mut act_copy = false;
+        let mut act_cut = false;
+        let mut act_paste = false;
+        let mut act_nudge: Option<(f64, f64)> = None;
+        let selection_active = !self.selection.is_empty();
 
         ctx.input(|i| {
             let cmd = i.modifiers.command;
@@ -524,6 +681,50 @@ impl GridMarkApp {
             if (cmd && shift && i.key_pressed(egui::Key::Z)) || (cmd && i.key_pressed(egui::Key::Y))
             {
                 act_redo = true;
+            }
+            // 範囲選択のクリップボード操作
+            if cmd && !shift && i.key_pressed(egui::Key::A) {
+                act_sel_all = true;
+            }
+            if cmd && !shift && i.key_pressed(egui::Key::C) {
+                act_copy = true;
+            }
+            if cmd && !shift && i.key_pressed(egui::Key::X) {
+                act_cut = true;
+            }
+            if cmd && !shift && i.key_pressed(egui::Key::V) {
+                act_paste = true;
+            }
+            if plain && selection_active {
+                if i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace) {
+                    act_sel_delete = true;
+                }
+                if i.key_pressed(egui::Key::Escape) {
+                    act_sel_clear = true;
+                }
+                if i.key_pressed(egui::Key::H) {
+                    act_sel_transform = Some(SelectionTransform::FlipHorizontal);
+                }
+                if i.key_pressed(egui::Key::V) {
+                    act_sel_transform = Some(SelectionTransform::FlipVertical);
+                }
+                if i.key_pressed(egui::Key::T) {
+                    act_sel_transform = Some(if shift {
+                        SelectionTransform::RotateCcw
+                    } else {
+                        SelectionTransform::RotateCw
+                    });
+                }
+                for (key, d) in [
+                    (egui::Key::ArrowLeft, (-1.0, 0.0)),
+                    (egui::Key::ArrowRight, (1.0, 0.0)),
+                    (egui::Key::ArrowUp, (0.0, -1.0)),
+                    (egui::Key::ArrowDown, (0.0, 1.0)),
+                ] {
+                    if i.key_pressed(key) {
+                        act_nudge = Some(d);
+                    }
+                }
             }
             if cmd && !shift && i.key_pressed(egui::Key::N) {
                 act_new = true;
@@ -579,6 +780,9 @@ impl GridMarkApp {
                 }
                 if i.key_pressed(egui::Key::O) {
                     act_shape_tool = Some(PaintTool::Ellipse);
+                }
+                if i.key_pressed(egui::Key::M) {
+                    act_select_tool = true;
                 }
                 if i.key_pressed(egui::Key::G) {
                     act_toggle_grid = true;
@@ -684,6 +888,33 @@ impl GridMarkApp {
         if let Some(idx) = act_palette_idx {
             self.select_palette_index(idx);
         }
+        if act_select_tool {
+            self.tool = PaintTool::Select;
+        }
+        if act_sel_all {
+            self.select_all();
+        }
+        if act_copy {
+            self.copy_selection(false);
+        }
+        if act_cut {
+            self.copy_selection(true);
+        }
+        if act_paste {
+            self.paste();
+        }
+        if act_sel_delete {
+            self.delete_selection();
+        }
+        if act_sel_clear {
+            self.selection.clear();
+        }
+        if let Some(tf) = act_sel_transform {
+            self.apply_selection_transform(tf);
+        }
+        if let Some((dx, dy)) = act_nudge {
+            self.nudge_selection(dx, dy);
+        }
     }
 
     fn handle_close_request(&mut self, ctx: &egui::Context) {
@@ -698,7 +929,7 @@ impl GridMarkApp {
     }
 
     fn show_unsaved_dialog(&mut self, ctx: &egui::Context) {
-        let Some(action) = self.pending_action else {
+        let Some(action) = self.pending_action.clone() else {
             return;
         };
 
@@ -713,7 +944,7 @@ impl GridMarkApp {
                     if ui.button(i18n::BTN_SAVE_AND_CONTINUE).clicked() && self.save_document(false)
                     {
                         self.pending_action = None;
-                        self.execute_action(action, ctx);
+                        self.execute_action(action.clone(), ctx);
                     }
                     if ui.button(i18n::BTN_DISCARD_AND_CONTINUE).clicked() {
                         self.dirty = false;
@@ -817,6 +1048,30 @@ impl eframe::App for GridMarkApp {
                         self.save_document(true);
                     }
                     ui.separator();
+                    ui.menu_button(i18n::MENU_RECENT, |ui| {
+                        if self.settings.recent_files.is_empty() {
+                            ui.label(i18n::MENU_RECENT_EMPTY);
+                        }
+                        let mut chosen = None;
+                        for path in &self.settings.recent_files {
+                            let name = path
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("document.json");
+                            if ui
+                                .button(name)
+                                .on_hover_text(path.display().to_string())
+                                .clicked()
+                            {
+                                chosen = Some(path.clone());
+                            }
+                        }
+                        if let Some(path) = chosen {
+                            ui.close();
+                            self.request_action(PendingAction::OpenPath(path), &ctx);
+                        }
+                    });
+                    ui.separator();
                     if ui.button(i18n::MENU_EXPORT_SVG).clicked() {
                         ui.close();
                         self.export_svg();
@@ -896,6 +1151,9 @@ impl eframe::App for GridMarkApp {
                     tool: &mut self.tool,
                     show_grid_lines: &mut self.show_grid_lines,
                     export_opts: &mut self.export_opts,
+                    recent_colors: &self.settings.recent_colors,
+                    selection_len: self.selection.len(),
+                    underlay: self.underlay.as_mut(),
                     carry_over_on_grid_switch: &mut self.carry_over_on_grid_switch,
                     png_size: &mut self.png_size,
                     zoom: self.view.zoom,
@@ -972,6 +1230,36 @@ impl eframe::App for GridMarkApp {
         if panel_actions.export_favicon {
             self.export_favicon();
         }
+        if let Some(tf) = panel_actions.selection_transform {
+            self.apply_selection_transform(tf);
+        }
+        if panel_actions.delete_selection {
+            self.delete_selection();
+        }
+        if panel_actions.clear_selection {
+            self.selection.clear();
+        }
+        if panel_actions.select_all {
+            self.select_all();
+        }
+        if panel_actions.open_variations {
+            self.show_variations = true;
+        }
+        if panel_actions.load_underlay {
+            self.load_underlay(&ctx);
+        }
+        if panel_actions.clear_underlay {
+            self.underlay = None;
+        }
+        // グリッドが変わったら選択範囲（セル番号）は無効になる
+        if self.selection_grid != self.cache.params {
+            self.selection.clear();
+            self.select_drag = None;
+            self.selection_grid = self.cache.params.clone();
+        }
+        if self.tool != PaintTool::Select && self.select_drag.take().is_some() {
+            self.last_paint_pos = None;
+        }
         // 図形ツール以外へ切り替えたら、途中の図形ドラッグは破棄する
         if self.tool.shape_kind().is_none() && self.shape_start.take().is_some() {
             self.last_paint_pos = None;
@@ -996,6 +1284,17 @@ impl eframe::App for GridMarkApp {
                     stroke_changed: &mut self.stroke_changed,
                     last_paint_pos: &mut self.last_paint_pos,
                     shape_start: &mut self.shape_start,
+                    selection: &mut self.selection,
+                    select_drag: &mut self.select_drag,
+                    underlay: self
+                        .underlay
+                        .as_ref()
+                        .filter(|u| u.visible)
+                        .map(|u| UnderlayView {
+                            texture: u.texture.id(),
+                            aspect: u.aspect,
+                            opacity: u.opacity,
+                        }),
                 };
                 show_canvas(ui, &mut canvas_state)
             })
@@ -1018,11 +1317,37 @@ impl eframe::App for GridMarkApp {
                 let mut prev = self.doc.clone();
                 prev.fills = snapshot;
                 self.history.push(prev);
+                let painted = matches!(
+                    self.tool,
+                    PaintTool::Brush
+                        | PaintTool::Bucket
+                        | PaintTool::Line
+                        | PaintTool::Rect
+                        | PaintTool::Ellipse
+                );
+                let active_hex = format_hex_color(self.active_color_rgb);
+                let used = self.doc.fills.values().any(|c| c.eq_ignore_ascii_case(&active_hex));
+                if painted && used && self.settings.push_recent_color(self.active_color_rgb) {
+                    self.settings.save();
+                }
             }
             self.stroke_changed = false;
         }
 
         // モーダル群
+        if self.show_variations {
+            let mut open = true;
+            if let Some(variation) = show_variations_window(
+                &ctx,
+                &mut open,
+                &self.doc,
+                &self.cache.cells,
+                &self.cache.meshes,
+            ) {
+                self.apply_color_variation(variation);
+            }
+            self.show_variations = open;
+        }
         self.show_unsaved_dialog(&ctx);
         self.show_shortcuts_dialog(&ctx);
     }

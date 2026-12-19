@@ -3,12 +3,40 @@
 use eframe::egui::{self, Color32, Mesh, Pos2, Shape, Stroke, Vec2};
 use gridmark_core::CANVAS_SIZE;
 use gridmark_core::document::{Background, Document, Symmetry};
-use gridmark_core::export_common::{ExportOptions, MAX_GAP, MAX_PADDING};
+use gridmark_core::export_common::{ExportOptions, MAX_CORNER, MAX_GAP, MAX_PADDING};
 use gridmark_core::geometry::{CellRenderMesh, format_hex_color, parse_hex_color};
 use gridmark_core::grids::{Cell, GridParams, GridType};
 
+use gridmark_core::color::harmony_suggestions;
+use gridmark_core::selection::SelectionTransform;
+
 use crate::canvas::PaintTool;
 use crate::i18n;
+use crate::underlay::Underlay;
+
+/// クリックで色を選べる小さな色見本の列を描画し、クリックされた色を返す。
+fn swatch_row(ui: &mut egui::Ui, colors: &[([u8; 3], String)], active: [u8; 3]) -> Option<[u8; 3]> {
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (rgb, tip) in colors {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::click());
+            ui.painter()
+                .rect_filled(rect, 3.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+            let stroke = if *rgb == active {
+                Stroke::new(2.0, Color32::WHITE)
+            } else {
+                Stroke::new(1.0, Color32::from_gray(90))
+            };
+            ui.painter()
+                .rect_stroke(rect, 3.0, stroke, egui::StrokeKind::Inside);
+            if resp.on_hover_text(tip).clicked() {
+                picked = Some(*rgb);
+            }
+        }
+    });
+    picked
+}
 
 /// パレットプリセット定義。
 #[derive(Debug, Clone, Copy)]
@@ -71,6 +99,13 @@ pub struct PanelActions {
     pub copy_svg: bool,
     pub export_png: bool,
     pub export_favicon: bool,
+    pub selection_transform: Option<SelectionTransform>,
+    pub delete_selection: bool,
+    pub clear_selection: bool,
+    pub select_all: bool,
+    pub open_variations: bool,
+    pub load_underlay: bool,
+    pub clear_underlay: bool,
 }
 
 pub const PNG_SIZES: [u32; 3] = [512, 1024, 2048];
@@ -85,6 +120,9 @@ pub struct PanelState<'a> {
     pub tool: &'a mut PaintTool,
     pub show_grid_lines: &'a mut bool,
     pub export_opts: &'a mut ExportOptions,
+    pub recent_colors: &'a [[u8; 3]],
+    pub selection_len: usize,
+    pub underlay: Option<&'a mut Underlay>,
     pub carry_over_on_grid_switch: &'a mut bool,
     pub png_size: &'a mut u32,
     pub zoom: f32,
@@ -167,12 +205,47 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
                 (PaintTool::Line, i18n::TOOL_LINE),
                 (PaintTool::Rect, i18n::TOOL_RECT),
                 (PaintTool::Ellipse, i18n::TOOL_ELLIPSE),
+                (PaintTool::Select, i18n::TOOL_SELECT),
             ] {
                 if ui.selectable_label(*state.tool == tool, label).clicked() {
                     *state.tool = tool;
                 }
             }
         });
+
+        // 選択範囲の操作（選択ツール使用中または選択があるとき）
+        if *state.tool == PaintTool::Select || state.selection_len > 0 {
+            ui.small(format!("{}（{} セル）", i18n::LABEL_SELECTION, state.selection_len));
+            ui.horizontal_wrapped(|ui| {
+                let enabled = state.selection_len > 0;
+                for (label, tf) in [
+                    (i18n::BTN_FLIP_H, SelectionTransform::FlipHorizontal),
+                    (i18n::BTN_FLIP_V, SelectionTransform::FlipVertical),
+                    (i18n::BTN_ROTATE_CW, SelectionTransform::RotateCw),
+                    (i18n::BTN_ROTATE_CCW, SelectionTransform::RotateCcw),
+                ] {
+                    if ui.add_enabled(enabled, egui::Button::new(label).small()).clicked() {
+                        actions.selection_transform = Some(tf);
+                    }
+                }
+                if ui
+                    .add_enabled(enabled, egui::Button::new(i18n::BTN_DELETE_SELECTION).small())
+                    .clicked()
+                {
+                    actions.delete_selection = true;
+                }
+                if ui.small_button(i18n::BTN_SELECT_ALL).clicked() {
+                    actions.select_all = true;
+                }
+                if ui
+                    .add_enabled(enabled, egui::Button::new(i18n::BTN_CLEAR_SELECTION).small())
+                    .clicked()
+                {
+                    actions.clear_selection = true;
+                }
+            });
+            ui.small(i18n::HINT_SELECTION);
+        }
 
         // パレットプリセット切替
         let preset_idx = (*state.palette_preset_idx).min(PALETTE_PRESETS.len() - 1);
@@ -236,6 +309,30 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
             }
             ui.monospace(format_hex_color(*state.active_color_rgb));
         });
+
+        // 調和する色の提案と最近使った色
+        let active = *state.active_color_rgb;
+        let harmony: Vec<([u8; 3], String)> = harmony_suggestions(active)
+            .into_iter()
+            .map(|(label, rgb)| (rgb, format!("{label} {}", format_hex_color(rgb))))
+            .collect();
+        ui.small(i18n::LABEL_HARMONY);
+        let mut picked = swatch_row(ui, &harmony, active);
+        if !state.recent_colors.is_empty() {
+            let recent: Vec<([u8; 3], String)> = state
+                .recent_colors
+                .iter()
+                .map(|&rgb| (rgb, format_hex_color(rgb)))
+                .collect();
+            ui.small(i18n::LABEL_RECENT_COLORS);
+            picked = swatch_row(ui, &recent, active).or(picked);
+        }
+        if let Some(rgb) = picked {
+            *state.active_color_rgb = rgb;
+            if matches!(*state.tool, PaintTool::Eraser | PaintTool::Select) {
+                *state.tool = PaintTool::Brush;
+            }
+        }
 
         // 使用中の色一覧（クリックで選択・カラーピッカーで一括置換）
         if !state.used_colors.is_empty() {
@@ -332,6 +429,50 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
                 actions.clear_grid = true;
             }
         });
+        if ui.button(i18n::BTN_VARIATIONS).clicked() {
+            actions.open_variations = true;
+        }
+        ui.separator();
+
+        // 7b. 下絵
+        section_heading(ui, i18n::SEC_UNDERLAY);
+        match state.underlay.as_deref_mut() {
+            Some(u) => {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut u.visible, "");
+                    ui.label(egui::RichText::new(&u.name).small())
+                        .on_hover_text(i18n::HINT_UNDERLAY);
+                });
+                let mut pct = (u.opacity * 100.0).round() as u32;
+                if ui
+                    .add(
+                        egui::Slider::new(&mut pct, 5..=100)
+                            .suffix("%")
+                            .text(i18n::LABEL_UNDERLAY_OPACITY),
+                    )
+                    .changed()
+                {
+                    u.opacity = pct as f32 / 100.0;
+                }
+                ui.horizontal(|ui| {
+                    if ui.small_button(i18n::BTN_LOAD_UNDERLAY).clicked() {
+                        actions.load_underlay = true;
+                    }
+                    if ui.small_button(i18n::BTN_CLEAR_UNDERLAY).clicked() {
+                        actions.clear_underlay = true;
+                    }
+                });
+            }
+            None => {
+                if ui
+                    .button(i18n::BTN_LOAD_UNDERLAY)
+                    .on_hover_text(i18n::HINT_UNDERLAY)
+                    .clicked()
+                {
+                    actions.load_underlay = true;
+                }
+            }
+        }
         ui.separator();
 
         // 8. 書き出し
@@ -351,6 +492,17 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
                 state.export_opts.padding = pct as f64 / 100.0;
             }
         });
+        let mut corner_pct = (state.export_opts.corner * 100.0).round() as u32;
+        if ui
+            .add(
+                egui::Slider::new(&mut corner_pct, 0..=(MAX_CORNER * 100.0) as u32)
+                    .suffix("%")
+                    .text(i18n::LABEL_CORNER),
+            )
+            .changed()
+        {
+            state.export_opts.corner = corner_pct as f64 / 100.0;
+        }
         let mut gap_pct = (state.export_opts.gap * 100.0).round() as u32;
         if ui
             .add(
@@ -465,7 +617,7 @@ fn section_heading(ui: &mut egui::Ui, title: &str) {
     ui.strong(title);
 }
 
-fn draw_mini_preview(
+pub fn draw_mini_preview(
     ui: &mut egui::Ui,
     size: f32,
     doc: &Document,

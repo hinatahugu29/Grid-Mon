@@ -41,6 +41,27 @@ pub const TOOL_BUCKET: &str = "バケツ (F)";
 pub const TOOL_LINE: &str = "直線 (L)";
 pub const TOOL_RECT: &str = "矩形 (U)";
 pub const TOOL_ELLIPSE: &str = "楕円 (O)";
+pub const TOOL_SELECT: &str = "選択 (M)";
+pub const LABEL_SELECTION: &str = "選択範囲";
+pub const BTN_FLIP_H: &str = "左右反転 (H)";
+pub const BTN_FLIP_V: &str = "上下反転 (V)";
+pub const BTN_ROTATE_CW: &str = "右90° (T)";
+pub const BTN_ROTATE_CCW: &str = "左90° (Shift+T)";
+pub const BTN_DELETE_SELECTION: &str = "削除 (Del)";
+pub const BTN_SELECT_ALL: &str = "全選択 (Ctrl+A)";
+pub const BTN_CLEAR_SELECTION: &str = "解除 (Esc)";
+pub const HINT_SELECTION: &str = "選択内をドラッグで移動・Ctrl+ドラッグで複製・矢印キーで1セル移動";
+pub const LABEL_HARMONY: &str = "調和する色（補色・類似色・トライアド・明暗）";
+pub const LABEL_RECENT_COLORS: &str = "最近使った色";
+pub const LABEL_CORNER: &str = "角丸";
+pub const BTN_VARIATIONS: &str = "配色バリエーションを比較...";
+pub const SEC_UNDERLAY: &str = "下絵";
+pub const BTN_LOAD_UNDERLAY: &str = "画像を読み込む...";
+pub const BTN_CLEAR_UNDERLAY: &str = "外す";
+pub const LABEL_UNDERLAY_OPACITY: &str = "不透明度";
+pub const HINT_UNDERLAY: &str = "PNG / JPEG をなぞり描き用に敷きます（書き出し・保存には含まれません）";
+pub const MENU_RECENT: &str = "最近使ったファイル";
+pub const MENU_RECENT_EMPTY: &str = "（なし）";
 pub const LABEL_PALETTE_PRESET: &str = "パレット";
 pub const LABEL_USED_COLORS: &str = "使用中の色（クリックで選択・右で一括置換）";
 pub const LABEL_CUSTOM_COLOR: &str = "自由色";
@@ -81,6 +102,10 @@ pub const SHORTCUT_ROWS: &[(&str, &str)] = &[
     ("+ / -", "段階ズームイン / アウト"),
     ("B / E / F", "塗る / 消しゴム / バケツ塗り"),
     ("L / U / O", "直線 / 矩形 / 楕円（ドラッグで範囲、右ドラッグで消去）"),
+    ("M", "範囲選択（選択内ドラッグで移動、Ctrl+ドラッグで複製、右クリックで解除）"),
+    ("H / V / T / Shift+T", "選択範囲を左右反転 / 上下反転 / 右90° / 左90°"),
+    ("Del / Esc / 矢印", "選択範囲を削除 / 選択解除 / 1セル移動"),
+    ("Ctrl+A / Ctrl+C / Ctrl+X / Ctrl+V", "全選択 / コピー / 切り取り / 同じ位置に貼り付け"),
     ("1〜9, 0", "パレットの 1〜10 番の色を選択"),
     ("G", "グリッド線の表示／非表示"),
     ("S", "対称モードを順に切替"),
