@@ -7,7 +7,9 @@ use eframe::egui;
 use gridmark_core::CANVAS_SIZE;
 use gridmark_core::document::{Background, Document, Fills, History, Symmetry, sample_document};
 use gridmark_core::export_png::{DEFAULT_PNG_SIZE, export_png_to_file};
-use gridmark_core::export_svg::export_svg_to_file;
+use gridmark_core::export_svg::{
+    SvgExportOptions, export_svg_to_file_with_options, render_svg_from_cells_with_options,
+};
 use gridmark_core::geometry::{
     CellRenderMesh, Point, SpatialIndex, build_cell_meshes, format_hex_color, parse_hex_color,
 };
@@ -64,6 +66,7 @@ pub struct GridMarkApp {
     active_color_rgb: [u8; 3],
     eraser_mode: bool,
     show_grid_lines: bool,
+    merge_same_color_svg: bool,
 
     // ストローク中の Undo スナップショットと補間用座標
     stroke_snapshot: Option<Fills>,
@@ -103,6 +106,7 @@ impl GridMarkApp {
             active_color_rgb: [0x2d, 0xd4, 0xbf], // #2dd4bf
             eraser_mode: false,
             show_grid_lines: true,
+            merge_same_color_svg: true,
             stroke_snapshot: None,
             stroke_changed: false,
             last_paint_pos: None,
@@ -320,7 +324,10 @@ impl GridMarkApp {
             .set_file_name("logo.svg")
             .save_file()
         {
-            match export_svg_to_file(&self.doc, &self.cache.cells, &path) {
+            let opts = SvgExportOptions {
+                merge_same_color: self.merge_same_color_svg,
+            };
+            match export_svg_to_file_with_options(&self.doc, &self.cache.cells, opts, &path) {
                 Ok(()) => {
                     self.status_message = Some(format!(
                         "SVG を書き出しました: {}",
@@ -334,6 +341,15 @@ impl GridMarkApp {
                 }
             }
         }
+    }
+
+    fn copy_svg_to_clipboard(&mut self, ctx: &egui::Context) {
+        let opts = SvgExportOptions {
+            merge_same_color: self.merge_same_color_svg,
+        };
+        let svg = render_svg_from_cells_with_options(&self.doc, &self.cache.cells, opts);
+        ctx.copy_text(svg);
+        self.status_message = Some("SVG をクリップボードへコピーしました".to_string());
     }
 
     fn export_png(&mut self) {
@@ -376,6 +392,7 @@ impl GridMarkApp {
         let mut act_save = false;
         let mut act_save_as = false;
         let mut act_export_svg = false;
+        let mut act_copy_svg = false;
         let mut act_brush = false;
         let mut act_toggle_eraser = false;
         let mut act_toggle_grid = false;
@@ -415,6 +432,9 @@ impl GridMarkApp {
             }
             if cmd && !shift && i.key_pressed(egui::Key::E) {
                 act_export_svg = true;
+            }
+            if cmd && shift && i.key_pressed(egui::Key::C) {
+                act_copy_svg = true;
             }
             if cmd && i.key_pressed(egui::Key::Num0) {
                 act_reset_view = true;
@@ -504,6 +524,9 @@ impl GridMarkApp {
         }
         if act_export_svg {
             self.export_svg();
+        }
+        if act_copy_svg {
+            self.copy_svg_to_clipboard(ctx);
         }
         if act_brush {
             self.eraser_mode = false;
@@ -666,6 +689,10 @@ impl eframe::App for GridMarkApp {
                         ui.close();
                         self.export_svg();
                     }
+                    if ui.button(i18n::MENU_COPY_SVG).clicked() {
+                        ui.close();
+                        self.copy_svg_to_clipboard(&ctx);
+                    }
                     if ui.button(i18n::MENU_EXPORT_PNG).clicked() {
                         ui.close();
                         self.export_png();
@@ -724,6 +751,7 @@ impl eframe::App for GridMarkApp {
                     active_color_rgb: &mut self.active_color_rgb,
                     eraser_mode: &mut self.eraser_mode,
                     show_grid_lines: &mut self.show_grid_lines,
+                    merge_same_color_svg: &mut self.merge_same_color_svg,
                     zoom: self.view.zoom,
                     can_undo: self.history.can_undo(),
                     can_redo: self.history.can_redo(),
@@ -755,6 +783,9 @@ impl eframe::App for GridMarkApp {
         }
         if panel_actions.export_svg {
             self.export_svg();
+        }
+        if panel_actions.copy_svg {
+            self.copy_svg_to_clipboard(&ctx);
         }
         if panel_actions.export_png {
             self.export_png();

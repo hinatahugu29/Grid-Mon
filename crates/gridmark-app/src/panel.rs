@@ -31,6 +31,7 @@ pub struct PanelActions {
     pub redo: bool,
     pub clear_grid: bool,
     pub export_svg: bool,
+    pub copy_svg: bool,
     pub export_png: bool,
 }
 
@@ -40,6 +41,7 @@ pub struct PanelState<'a> {
     pub active_color_rgb: &'a mut [u8; 3],
     pub eraser_mode: &'a mut bool,
     pub show_grid_lines: &'a mut bool,
+    pub merge_same_color_svg: &'a mut bool,
     pub zoom: f32,
     pub can_undo: bool,
     pub can_redo: bool,
@@ -221,9 +223,13 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
 
         // 8. 書き出し
         section_heading(ui, i18n::SEC_EXPORT);
-        ui.horizontal(|ui| {
+        ui.checkbox(state.merge_same_color_svg, i18n::LABEL_MERGE_SVG);
+        ui.horizontal_wrapped(|ui| {
             if ui.button(i18n::BTN_EXPORT_SVG).clicked() {
                 actions.export_svg = true;
+            }
+            if ui.button(i18n::BTN_COPY_SVG).clicked() {
+                actions.copy_svg = true;
             }
             if ui.button(i18n::BTN_EXPORT_PNG).clicked() {
                 actions.export_png = true;

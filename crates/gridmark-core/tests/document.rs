@@ -1,7 +1,7 @@
 use gridmark_core::document::{Background, Document, History, Symmetry, symmetry_points};
 use gridmark_core::export_png::{DEFAULT_PNG_SIZE, render_png_bytes};
-use gridmark_core::export_svg::render_svg;
-use gridmark_core::geometry::SpatialIndex;
+use gridmark_core::export_svg::{render_svg, render_svg_merged, union_cell_polygons};
+use gridmark_core::geometry::{SpatialIndex, polygon_area};
 use gridmark_core::grids::{GridParams, GridType, generate_cells};
 
 #[test]
@@ -73,6 +73,45 @@ fn svg_export_contains_only_filled_polygons_and_no_grid_lines() {
     doc.background = Background::White;
     let svg_white = render_svg(&doc);
     assert!(svg_white.contains(r##"fill="#ffffff""##));
+}
+
+#[test]
+fn svg_union_merges_adjacent_cells_and_handles_holes() {
+    let mut doc = Document::default();
+    doc.grid = GridParams {
+        grid_type: GridType::Square,
+        density: 4,
+    };
+    // 3x3 のリング状（中央 1-1 を抜いたドーナツ形状）を同色で塗る
+    for r in 0..3 {
+        for c in 0..3 {
+            if r == 1 && c == 1 {
+                continue;
+            }
+            doc.fills.insert(format!("s-{r}-{c}"), "#2dd4bf".to_string());
+        }
+    }
+
+    let cells = generate_cells(&doc.grid);
+    let filled_cells: Vec<_> = cells
+        .iter()
+        .filter(|c| doc.fills.contains_key(&c.id))
+        .collect();
+    let shapes = union_cell_polygons(&filled_cells);
+    // 1つの外周 + 1つの穴（合計2輪郭の1形状）に統合されること
+    assert_eq!(shapes.len(), 1, "連結した同色セルは1形状に統合されること");
+    assert_eq!(shapes[0].len(), 2, "外周と内側の穴で2輪郭になること");
+
+    // 外周面積 - 穴面積 == 8セル分の面積
+    let outer_area = polygon_area(&shapes[0][0]);
+    let hole_area = polygon_area(&shapes[0][1]);
+    let cell_area = (920.0 / 4.0) * (920.0 / 4.0);
+    assert!(((outer_area - hole_area) - cell_area * 8.0).abs() < 1e-1);
+
+    let svg = render_svg_merged(&doc);
+    assert_eq!(svg.matches("<path ").count(), 1);
+    assert!(svg.contains(r##"fill="#2dd4bf""##));
+    assert!(svg.contains(r#"fill-rule="evenodd""#));
 }
 
 #[test]

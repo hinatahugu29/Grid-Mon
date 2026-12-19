@@ -12,7 +12,8 @@ pub const MENU_OPEN: &str = "開く... (Ctrl+O)";
 pub const MENU_SAVE: &str = "保存 (Ctrl+S)";
 pub const MENU_SAVE_AS: &str = "名前を付けて保存... (Ctrl+Shift+S)";
 pub const MENU_EXPORT_SVG: &str = "SVG 書き出し... (Ctrl+E)";
-pub const MENU_EXPORT_PNG: &str = "PNG 書き出し (1024×1024)...";
+pub const MENU_COPY_SVG: &str = "SVG をクリップボードへコピー (Ctrl+Shift+C)";
+pub const MENU_EXPORT_PNG: &str = "PNG 書き出し...";
 
 pub const MENU_EDIT: &str = "編集";
 pub const MENU_UNDO: &str = "元に戻す (Ctrl+Z)";
@@ -40,6 +41,8 @@ pub const BTN_UNDO: &str = "元に戻す";
 pub const BTN_REDO: &str = "やり直す";
 pub const BTN_CLEAR: &str = "全消去";
 pub const BTN_EXPORT_SVG: &str = "SVG 書き出し";
+pub const BTN_COPY_SVG: &str = "SVG コピー";
+pub const LABEL_MERGE_SVG: &str = "同色セルを結合して SVG 出力";
 pub const BTN_EXPORT_PNG: &str = "PNG 書き出し";
 
 pub const DIALOG_UNSAVED_TITLE: &str = "未保存の変更があります";
@@ -71,6 +74,7 @@ pub const SHORTCUT_ROWS: &[(&str, &str)] = &[
     ("Ctrl+N / Ctrl+O", "新規作成 / 開く"),
     ("Ctrl+S / Ctrl+Shift+S", "保存 / 名前を付けて保存"),
     ("Ctrl+E", "SVG 書き出し"),
+    ("Ctrl+Shift+C", "SVG をクリップボードへコピー"),
     ("F1 / ?", "このショートカット一覧を表示"),
 ];
 
