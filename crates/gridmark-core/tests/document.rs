@@ -46,7 +46,7 @@ fn document_json_roundtrip_and_broken_json_safety() {
     // 未知フィールドは無視、欠落は既定値補完
     let partial = r##"{ "unknown_future_field": 123, "fills": { "s-0-0": "#ffffff" } }"##;
     let parsed = Document::from_json_str(partial).unwrap();
-    assert_eq!(parsed.app, "gridmark");
+    assert_eq!(parsed.app, "grid-mon");
     assert_eq!(parsed.version, 1);
     assert_eq!(parsed.fills.get("s-0-0").map(String::as_str), Some("#ffffff"));
 

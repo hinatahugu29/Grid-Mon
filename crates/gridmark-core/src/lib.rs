@@ -1,4 +1,4 @@
-//! GridMark コアライブラリ（GUI非依存）。
+//! Grid-Mon コアライブラリ（GUI非依存）。
 
 pub mod document;
 pub mod export_png;

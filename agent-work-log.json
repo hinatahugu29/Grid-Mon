@@ -180,5 +180,35 @@
     "uploaded_images": [],
     "notes": "origin/main のトラッキング設定も完了し、ローカルとリモートが完全に同期された状態。",
     "artifacts": []
+  },
+  {
+    "timestamp": "2026-12-20T00:01:00+09:00",
+    "user_request_summary": "ソフト名を正式名称の「Grid-Mon」へ変更し、README.md もそれに合わせて改訂してほしいという依頼。",
+    "task_summary": "アプリ表示名・実行バイナリ名（grid-mon）・ファイルダイアログ・自動保存先・JSON識別子・README.md をすべて Grid-Mon へ統一し、検証・コミット・GitHub への push まで完了。",
+    "ai_interpretation": "つまり、仮称だった GridMark をリポジトリ名と同じ正式名称「Grid-Mon」へ統一し、配布バイナリや自動保存先、README の説明まで一貫した状態に整えたいということですね。",
+    "status": "completed",
+    "duration_minutes": 2,
+    "files_changed": [
+      "README.md",
+      "crates/gridmark-app/Cargo.toml",
+      "crates/gridmark-app/src/i18n.rs",
+      "crates/gridmark-app/src/app.rs",
+      "crates/gridmark-app/src/autosave.rs",
+      "crates/gridmark-app/src/main.rs",
+      "crates/gridmark-core/src/lib.rs",
+      "crates/gridmark-core/src/document.rs",
+      "crates/gridmark-core/tests/document.rs",
+      "agent-work-log.json"
+    ],
+    "executed_actions": [
+      "バイナリ名を grid-mon、ウィンドウタイトル・ダイアログ名を Grid-Mon、JSON の app 識別子を grid-mon へ統一",
+      "自動保存先を Grid-Mon 配下に変更（旧 GridMark からの自動フォールバック読み込み対応付き）",
+      "README.md を Grid-Mon 向けに改訂",
+      "cargo clippy --workspace --all-targets -- -D warnings、cargo test --workspace、cargo build --release の全通過を確認",
+      "変更と作業ログをコミットし origin/main へ push"
+    ],
+    "uploaded_images": [],
+    "notes": "target/release/grid-mon.exe が生成され、リモートリポジトリにも反映済み。",
+    "artifacts": []
   }
 ]

@@ -262,7 +262,7 @@ impl GridMarkApp {
             }
             PendingAction::OpenDocument => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("GridMark ドキュメント", &["json"])
+                    .add_filter("Grid-Mon ドキュメント", &["json"])
                     .pick_file()
                 {
                     match Document::load_from_file(&path) {
@@ -300,7 +300,7 @@ impl GridMarkApp {
             self.current_path.clone()
         } else {
             rfd::FileDialog::new()
-                .add_filter("GridMark ドキュメント", &["json"])
+                .add_filter("Grid-Mon ドキュメント", &["json"])
                 .set_file_name("logo.json")
                 .save_file()
         };

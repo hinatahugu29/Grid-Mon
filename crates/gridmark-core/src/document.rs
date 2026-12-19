@@ -63,7 +63,7 @@ pub fn symmetry_points(pt: Point, symmetry: Symmetry) -> Vec<Point> {
 }
 
 fn default_app_name() -> String {
-    "gridmark".to_string()
+    "grid-mon".to_string()
 }
 
 fn default_version() -> u32 {

@@ -3,7 +3,7 @@
 use gridmark_core::document::{Background, Symmetry};
 use gridmark_core::grids::GridType;
 
-pub const APP_TITLE: &str = "GridMark";
+pub const APP_TITLE: &str = "Grid-Mon";
 
 pub const MENU_FILE: &str = "ファイル";
 pub const MENU_NEW: &str = "新規作成 (Ctrl+N)";
