@@ -11,14 +11,15 @@ use gridmark_core::export_svg::{
     SvgExportOptions, export_svg_to_file_with_options, render_svg_from_cells_with_options,
 };
 use gridmark_core::geometry::{
-    CellRenderMesh, Point, SpatialIndex, build_cell_meshes, format_hex_color, parse_hex_color,
+    CellRenderMesh, Point, SpatialIndex, build_adjacency, build_cell_meshes, format_hex_color,
+    parse_hex_color,
 };
 use gridmark_core::grids::{Cell, GridParams, generate_cells};
 
 use crate::autosave;
-use crate::canvas::{CanvasState, CanvasView, show_canvas};
+use crate::canvas::{CanvasState, CanvasView, PaintTool, show_canvas};
 use crate::i18n;
-use crate::panel::{PALETTE, PanelState, show_panel};
+use crate::panel::{PALETTE_PRESETS, PanelState, show_panel};
 
 /// 未保存確認ダイアログ後に実行する保留アクション。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,12 +30,13 @@ enum PendingAction {
     CloseApp,
 }
 
-/// グリッド生成・メッシュ・空間インデックスのキャッシュ。
+/// グリッド生成・メッシュ・空間インデックス・隣接グラフのキャッシュ。
 struct GridCache {
     params: GridParams,
     cells: Vec<Cell>,
     meshes: Vec<CellRenderMesh>,
     spatial: SpatialIndex,
+    adjacency: Vec<Vec<usize>>,
 }
 
 impl GridCache {
@@ -43,11 +45,13 @@ impl GridCache {
         let meshes = build_cell_meshes(&cells);
         let grid_dim = if cells.len() > 1000 { 32 } else { 16 };
         let spatial = SpatialIndex::build(&cells, CANVAS_SIZE, CANVAS_SIZE, grid_dim);
+        let adjacency = build_adjacency(&cells);
         Self {
             params: params.clone(),
             cells,
             meshes,
             spatial,
+            adjacency,
         }
     }
 
@@ -64,7 +68,8 @@ pub struct GridMarkApp {
     history: History,
     view: CanvasView,
     active_color_rgb: [u8; 3],
-    eraser_mode: bool,
+    palette_preset_idx: usize,
+    tool: PaintTool,
     show_grid_lines: bool,
     merge_same_color_svg: bool,
 
@@ -104,7 +109,8 @@ impl GridMarkApp {
             history: History::default(),
             view: CanvasView::default(),
             active_color_rgb: [0x2d, 0xd4, 0xbf], // #2dd4bf
-            eraser_mode: false,
+            palette_preset_idx: 0,
+            tool: PaintTool::Brush,
             show_grid_lines: true,
             merge_same_color_svg: true,
             stroke_snapshot: None,
@@ -171,11 +177,14 @@ impl GridMarkApp {
     }
 
     fn select_palette_index(&mut self, index: usize) {
-        if let Some(hex) = PALETTE.get(index)
+        let preset = &PALETTE_PRESETS[self.palette_preset_idx.min(PALETTE_PRESETS.len() - 1)];
+        if let Some(hex) = preset.colors.get(index)
             && let Some([r, g, b, _]) = parse_hex_color(hex)
         {
             self.active_color_rgb = [r, g, b];
-            self.eraser_mode = false;
+            if self.tool == PaintTool::Eraser {
+                self.tool = PaintTool::Brush;
+            }
         }
     }
 
@@ -395,6 +404,7 @@ impl GridMarkApp {
         let mut act_copy_svg = false;
         let mut act_brush = false;
         let mut act_toggle_eraser = false;
+        let mut act_bucket = false;
         let mut act_toggle_grid = false;
         let mut act_cycle_sym = false;
         let mut act_cycle_bg = false;
@@ -460,6 +470,9 @@ impl GridMarkApp {
                 }
                 if i.key_pressed(egui::Key::E) {
                     act_toggle_eraser = true;
+                }
+                if i.key_pressed(egui::Key::F) {
+                    act_bucket = true;
                 }
                 if i.key_pressed(egui::Key::G) {
                     act_toggle_grid = true;
@@ -529,10 +542,17 @@ impl GridMarkApp {
             self.copy_svg_to_clipboard(ctx);
         }
         if act_brush {
-            self.eraser_mode = false;
+            self.tool = PaintTool::Brush;
         }
         if act_toggle_eraser {
-            self.eraser_mode = !self.eraser_mode;
+            self.tool = if self.tool == PaintTool::Eraser {
+                PaintTool::Brush
+            } else {
+                PaintTool::Eraser
+            };
+        }
+        if act_bucket {
+            self.tool = PaintTool::Bucket;
         }
         if act_toggle_grid {
             self.show_grid_lines = !self.show_grid_lines;
@@ -741,6 +761,7 @@ impl eframe::App for GridMarkApp {
             .iter()
             .filter(|c| self.doc.fills.contains_key(&c.id))
             .count();
+        let used_colors = self.doc.used_colors_in_grid(&self.cache.cells);
 
         let panel_actions = egui::Panel::right("control_panel")
             .resizable(false)
@@ -749,10 +770,12 @@ impl eframe::App for GridMarkApp {
                 let mut panel_state = PanelState {
                     doc: &mut self.doc,
                     active_color_rgb: &mut self.active_color_rgb,
-                    eraser_mode: &mut self.eraser_mode,
+                    palette_preset_idx: &mut self.palette_preset_idx,
+                    tool: &mut self.tool,
                     show_grid_lines: &mut self.show_grid_lines,
                     merge_same_color_svg: &mut self.merge_same_color_svg,
                     zoom: self.view.zoom,
+                    used_colors: &used_colors,
                     can_undo: self.history.can_undo(),
                     can_redo: self.history.can_redo(),
                     cell_count: self.cache.cells.len(),
@@ -765,6 +788,22 @@ impl eframe::App for GridMarkApp {
 
         if panel_actions.grid_changed {
             self.cache.ensure_up_to_date(&self.doc.grid);
+        }
+        if let Some((from_hex, to_hex)) = panel_actions.replace_color {
+            let prev = self.doc.fills.clone();
+            let replaced = self
+                .doc
+                .replace_color_in_grid(&self.cache.cells, &from_hex, &to_hex);
+            if replaced > 0 {
+                self.history.push(prev);
+                if format_hex_color(self.active_color_rgb).eq_ignore_ascii_case(&from_hex)
+                    && let Some([r, g, b, _]) = parse_hex_color(&to_hex)
+                {
+                    self.active_color_rgb = [r, g, b];
+                }
+                self.mark_dirty();
+                self.status_message = Some(format!("色を置換しました: {from_hex} → {to_hex}"));
+            }
         }
         if panel_actions.doc_changed {
             self.mark_dirty();
@@ -801,9 +840,10 @@ impl eframe::App for GridMarkApp {
                     cells: &self.cache.cells,
                     meshes: &self.cache.meshes,
                     spatial: &self.cache.spatial,
+                    adjacency: &self.cache.adjacency,
                     view: &mut self.view,
                     active_color_hex: &active_hex,
-                    eraser_mode: self.eraser_mode,
+                    tool: self.tool,
                     show_grid_lines: self.show_grid_lines,
                     stroke_snapshot: &mut self.stroke_snapshot,
                     stroke_changed: &mut self.stroke_changed,
@@ -815,7 +855,9 @@ impl eframe::App for GridMarkApp {
 
         if let Some(rgb) = canvas_interaction.picked_color {
             self.active_color_rgb = rgb;
-            self.eraser_mode = false;
+            if self.tool == PaintTool::Eraser {
+                self.tool = PaintTool::Brush;
+            }
             self.status_message = Some(format!("色を拾いました: {}", format_hex_color(rgb)));
         }
         if canvas_interaction.modified {

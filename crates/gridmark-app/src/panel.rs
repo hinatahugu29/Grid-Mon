@@ -5,20 +5,52 @@ use gridmark_core::document::{Background, Document, Symmetry};
 use gridmark_core::geometry::{format_hex_color, parse_hex_color};
 use gridmark_core::grids::{GridParams, GridType};
 
+use crate::canvas::PaintTool;
 use crate::i18n;
 
-/// パレット 10 色。
-pub const PALETTE: [&str; 10] = [
-    "#2dd4bf", // 1: ティール
-    "#38bdf8", // 2: スカイブルー
-    "#6366f1", // 3: インディゴ
-    "#a855f7", // 4: パープル
-    "#ec4899", // 5: ピンク
-    "#ef4444", // 6: レッド
-    "#f97316", // 7: オレンジ
-    "#f59e0b", // 8: アンバー
-    "#f8fafc", // 9: ホワイト系
-    "#0f172a", // 0: ダークスレート
+/// パレットプリセット定義。
+#[derive(Debug, Clone, Copy)]
+pub struct PalettePreset {
+    pub name: &'static str,
+    pub colors: [&'static str; 10],
+}
+
+pub const PALETTE_PRESETS: [PalettePreset; 5] = [
+    PalettePreset {
+        name: "デフォルト",
+        colors: [
+            "#2dd4bf", "#38bdf8", "#6366f1", "#a855f7", "#ec4899", "#ef4444", "#f97316", "#f59e0b",
+            "#f8fafc", "#0f172a",
+        ],
+    },
+    PalettePreset {
+        name: "モノクロ",
+        colors: [
+            "#ffffff", "#e2e8f0", "#cbd5e1", "#94a3b8", "#64748b", "#475569", "#334155", "#1e293b",
+            "#0f172a", "#000000",
+        ],
+    },
+    PalettePreset {
+        name: "テック",
+        colors: [
+            "#00f5d4", "#00bbf9", "#3a86ff", "#8338ec", "#ff006e", "#fb5607", "#ffbe0b", "#e2e8f0",
+            "#1e293b", "#090d16",
+        ],
+    },
+    PalettePreset {
+        name: "アース",
+        colors: [
+            "#264653", "#2a9d8f", "#e9c46a", "#f4a261", "#e76f51", "#606c38", "#283618", "#dda15e",
+            "#fefae0", "#3d2c2e",
+        ],
+    },
+    PalettePreset {
+        name: "パステル",
+        colors: [
+            "#9bf6ff", "#a0c4ff", "#bdb2ff", "#ffc6ff", "#ffadad", "#ffd6a5", "#fdffb6", "#caffbf",
+            "#ffffff", "#4a4e69",
+        ],
+    },
 ];
 
 /// パネル上のユーザー操作で発生したアクション。
@@ -27,6 +59,7 @@ pub struct PanelActions {
     pub grid_changed: bool,
     pub doc_changed: bool,
     pub reset_view: bool,
+    pub replace_color: Option<(String, String)>,
     pub undo: bool,
     pub redo: bool,
     pub clear_grid: bool,
@@ -39,10 +72,12 @@ pub struct PanelActions {
 pub struct PanelState<'a> {
     pub doc: &'a mut Document,
     pub active_color_rgb: &'a mut [u8; 3],
-    pub eraser_mode: &'a mut bool,
+    pub palette_preset_idx: &'a mut usize,
+    pub tool: &'a mut PaintTool,
     pub show_grid_lines: &'a mut bool,
     pub merge_same_color_svg: &'a mut bool,
     pub zoom: f32,
+    pub used_colors: &'a [(String, usize)],
     pub can_undo: bool,
     pub can_redo: bool,
     pub cell_count: usize,
@@ -92,33 +127,55 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
         }
         ui.separator();
 
-        // 3. 色
+        // 3. 色・ツール
         section_heading(ui, i18n::SEC_COLOR);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
-                .selectable_label(!*state.eraser_mode, i18n::TOOL_BRUSH)
+                .selectable_label(*state.tool == PaintTool::Brush, i18n::TOOL_BRUSH)
                 .clicked()
             {
-                *state.eraser_mode = false;
+                *state.tool = PaintTool::Brush;
             }
             if ui
-                .selectable_label(*state.eraser_mode, i18n::TOOL_ERASER)
+                .selectable_label(*state.tool == PaintTool::Eraser, i18n::TOOL_ERASER)
                 .clicked()
             {
-                *state.eraser_mode = true;
+                *state.tool = PaintTool::Eraser;
+            }
+            if ui
+                .selectable_label(*state.tool == PaintTool::Bucket, i18n::TOOL_BUCKET)
+                .clicked()
+            {
+                *state.tool = PaintTool::Bucket;
             }
         });
 
+        // パレットプリセット切替
+        let preset_idx = (*state.palette_preset_idx).min(PALETTE_PRESETS.len() - 1);
+        ui.horizontal(|ui| {
+            ui.small(i18n::LABEL_PALETTE_PRESET);
+            egui::ComboBox::from_id_salt("palette_preset_combo")
+                .selected_text(PALETTE_PRESETS[preset_idx].name)
+                .width(120.0)
+                .show_ui(ui, |ui| {
+                    for (idx, preset) in PALETTE_PRESETS.iter().enumerate() {
+                        ui.selectable_value(state.palette_preset_idx, idx, preset.name);
+                    }
+                });
+        });
+
+        let current_palette = &PALETTE_PRESETS[(*state.palette_preset_idx).min(PALETTE_PRESETS.len() - 1)].colors;
         let active_hex = format_hex_color(*state.active_color_rgb);
         egui::Grid::new("palette_grid")
             .spacing(Vec2::splat(6.0))
             .show(ui, |ui| {
-                for (i, hex) in PALETTE.iter().enumerate() {
+                for (i, hex) in current_palette.iter().enumerate() {
                     let Some([r, g, b, _]) = parse_hex_color(hex) else {
                         continue;
                     };
                     let color = Color32::from_rgb(r, g, b);
-                    let is_selected = !*state.eraser_mode && active_hex.eq_ignore_ascii_case(hex);
+                    let is_selected =
+                        *state.tool != PaintTool::Eraser && active_hex.eq_ignore_ascii_case(hex);
                     let (rect, resp) =
                         ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::click());
                     ui.painter().rect_filled(rect, 4.0, color);
@@ -135,7 +192,9 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
 
                     if resp.clicked() {
                         *state.active_color_rgb = [r, g, b];
-                        *state.eraser_mode = false;
+                        if *state.tool == PaintTool::Eraser {
+                            *state.tool = PaintTool::Brush;
+                        }
                     }
                     if (i + 1) % 5 == 0 {
                         ui.end_row();
@@ -145,14 +204,43 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
 
         ui.horizontal(|ui| {
             ui.label(i18n::LABEL_CUSTOM_COLOR);
-            if ui
-                .color_edit_button_srgb(state.active_color_rgb)
-                .changed()
+            if ui.color_edit_button_srgb(state.active_color_rgb).changed()
+                && *state.tool == PaintTool::Eraser
             {
-                *state.eraser_mode = false;
+                *state.tool = PaintTool::Brush;
             }
             ui.monospace(format_hex_color(*state.active_color_rgb));
         });
+
+        // 使用中の色一覧（クリックで選択・カラーピッカーで一括置換）
+        if !state.used_colors.is_empty() {
+            ui.add_space(2.0);
+            ui.small(i18n::LABEL_USED_COLORS);
+            for (hex, count) in state.used_colors {
+                let Some([r, g, b, _]) = parse_hex_color(hex) else {
+                    continue;
+                };
+                ui.horizontal(|ui| {
+                    let mut rgb = [r, g, b];
+                    if ui.color_edit_button_srgb(&mut rgb).changed() {
+                        let new_hex = format_hex_color(rgb);
+                        actions.replace_color = Some((hex.clone(), new_hex));
+                    }
+                    if ui
+                        .selectable_label(
+                            active_hex.eq_ignore_ascii_case(hex),
+                            format!("{hex} ({count})"),
+                        )
+                        .clicked()
+                    {
+                        *state.active_color_rgb = [r, g, b];
+                        if *state.tool == PaintTool::Eraser {
+                            *state.tool = PaintTool::Brush;
+                        }
+                    }
+                });
+            }
+        }
         ui.separator();
 
         // 4. 対称

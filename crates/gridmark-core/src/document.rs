@@ -1,6 +1,6 @@
 //! ドキュメント状態、対称座標計算、Undo/Redo 履歴、JSON 保存/読込。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::path::Path;
 
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::CANVAS_CENTER;
 use crate::geometry::Point;
-use crate::grids::{GridParams, GridType};
+use crate::grids::{Cell, GridParams, GridType};
 
 /// セル ID -> "#rrggbb" 形式の色文字列。
 pub type Fills = HashMap<String, String>;
@@ -107,6 +107,36 @@ impl Document {
         self.fills.retain(|k, _| !k.starts_with(&prefix));
     }
 
+    /// 現在のグリッドで使われている色と使用セル数を返す（使用数降順）。
+    pub fn used_colors_in_grid(&self, cells: &[Cell]) -> Vec<(String, usize)> {
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for cell in cells {
+            if let Some(color) = self.fills.get(&cell.id) {
+                *counts.entry(color.to_lowercase()).or_insert(0) += 1;
+            }
+        }
+        let mut list: Vec<(String, usize)> = counts.into_iter().collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        list
+    }
+
+    /// 現在のグリッド内の指定色を別色へ一括置換し、変更されたセル数を返す。
+    pub fn replace_color_in_grid(&mut self, cells: &[Cell], from_hex: &str, to_hex: &str) -> usize {
+        if from_hex.eq_ignore_ascii_case(to_hex) {
+            return 0;
+        }
+        let mut changed = 0usize;
+        for cell in cells {
+            if let Some(color) = self.fills.get_mut(&cell.id)
+                && color.eq_ignore_ascii_case(from_hex)
+            {
+                *color = to_hex.to_string();
+                changed += 1;
+            }
+        }
+        changed
+    }
+
     /// JSON 文字列へシリアライズする。
     pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self)
@@ -203,6 +233,56 @@ impl History {
         self.undo_stack.clear();
         self.redo_stack.clear();
     }
+}
+
+/// 開始セルと同じ状態（未塗り or 同色）の連結領域を一括で塗りつぶす／消去する。
+/// 1セルでも変更があれば true を返す。
+pub fn flood_fill(
+    cells: &[Cell],
+    adjacency: &[Vec<usize>],
+    fills: &mut Fills,
+    start_idx: usize,
+    new_color: Option<&str>,
+) -> bool {
+    if start_idx >= cells.len() || start_idx >= adjacency.len() {
+        return false;
+    }
+
+    let target_color = fills.get(&cells[start_idx].id).cloned();
+    if target_color.as_deref() == new_color {
+        return false;
+    }
+
+    let mut visited = vec![false; cells.len()];
+    let mut queue = VecDeque::new();
+    visited[start_idx] = true;
+    queue.push_back(start_idx);
+
+    let mut changed = false;
+    while let Some(idx) = queue.pop_front() {
+        let cell_id = &cells[idx].id;
+        match new_color {
+            Some(hex) => {
+                fills.insert(cell_id.clone(), hex.to_string());
+            }
+            None => {
+                fills.remove(cell_id);
+            }
+        }
+        changed = true;
+
+        for &nb in &adjacency[idx] {
+            if visited[nb] {
+                continue;
+            }
+            if fills.get(&cells[nb].id) == target_color.as_ref() {
+                visited[nb] = true;
+                queue.push_back(nb);
+            }
+        }
+    }
+
+    changed
 }
 
 /// 初回起動時に表示する幾何学的なサンプルマーク。

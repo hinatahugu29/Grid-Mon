@@ -1,7 +1,9 @@
-use gridmark_core::document::{Background, Document, History, Symmetry, symmetry_points};
+use gridmark_core::document::{
+    Background, Document, History, Symmetry, flood_fill, symmetry_points,
+};
 use gridmark_core::export_png::{DEFAULT_PNG_SIZE, render_png_bytes};
 use gridmark_core::export_svg::{render_svg, render_svg_merged, union_cell_polygons};
-use gridmark_core::geometry::{SpatialIndex, polygon_area};
+use gridmark_core::geometry::{SpatialIndex, build_adjacency, polygon_area};
 use gridmark_core::grids::{GridParams, GridType, generate_cells};
 
 #[test]
@@ -140,4 +142,43 @@ fn history_undo_redo_works() {
 
     current = history.redo(current).unwrap();
     assert_eq!(current.get("s-0-0").map(String::as_str), Some("#111111"));
+}
+
+#[test]
+fn flood_fill_and_color_replace_work() {
+    let mut doc = Document::default();
+    doc.grid = GridParams {
+        grid_type: GridType::Square,
+        density: 5,
+    };
+    let cells = generate_cells(&doc.grid);
+    let adj = build_adjacency(&cells);
+
+    // 3x3 の枠を描いて中央 (2,2) を囲う
+    for r in 1..=3 {
+        for c in 1..=3 {
+            if r == 2 && c == 2 {
+                continue;
+            }
+            doc.fills.insert(format!("s-{r}-{c}"), "#2dd4bf".to_string());
+        }
+    }
+
+    // 中央 (2,2) をバケツ塗りすると中央1セルだけが塗られること
+    let center_idx = cells.iter().position(|c| c.id == "s-2-2").unwrap();
+    assert!(flood_fill(&cells, &adj, &mut doc.fills, center_idx, Some("#f59e0b")));
+    assert_eq!(doc.fills.get("s-2-2").map(String::as_str), Some("#f59e0b"));
+    assert_eq!(doc.fills.get("s-0-0"), None, "枠の外側へ漏れてはいけない");
+
+    // 使用色一覧の確認
+    let used = doc.used_colors_in_grid(&cells);
+    assert_eq!(used.len(), 2);
+    assert_eq!(used[0], ("#2dd4bf".to_string(), 8));
+    assert_eq!(used[1], ("#f59e0b".to_string(), 1));
+
+    // 一括色置換
+    let replaced = doc.replace_color_in_grid(&cells, "#2dd4bf", "#6366f1");
+    assert_eq!(replaced, 8);
+    assert_eq!(doc.fills.get("s-1-1").map(String::as_str), Some("#6366f1"));
+    assert_eq!(doc.fills.get("s-2-2").map(String::as_str), Some("#f59e0b"));
 }

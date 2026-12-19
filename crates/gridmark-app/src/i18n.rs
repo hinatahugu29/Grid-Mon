@@ -34,6 +34,9 @@ pub const SEC_EXPORT: &str = "書き出し";
 
 pub const TOOL_BRUSH: &str = "塗る (B)";
 pub const TOOL_ERASER: &str = "消しゴム (E)";
+pub const TOOL_BUCKET: &str = "バケツ (F)";
+pub const LABEL_PALETTE_PRESET: &str = "パレット";
+pub const LABEL_USED_COLORS: &str = "使用中の色（クリックで選択・右で一括置換）";
 pub const LABEL_CUSTOM_COLOR: &str = "自由色";
 pub const LABEL_SHOW_GRID_LINES: &str = "グリッド線を表示 (G)";
 pub const BTN_RESET_VIEW: &str = "100%に戻す";
@@ -64,7 +67,7 @@ pub const SHORTCUT_ROWS: &[(&str, &str)] = &[
     ("中ドラッグ / Space + 左", "キャンバスを移動（パン）"),
     ("中ダブルクリック / R / Ctrl+0", "ズーム・位置をリセット"),
     ("+ / -", "段階ズームイン / アウト"),
-    ("B / E", "塗る / 消しゴム切替"),
+    ("B / E / F", "塗る / 消しゴム / バケツ塗り"),
     ("1〜9, 0", "パレットの 1〜10 番の色を選択"),
     ("G", "グリッド線の表示／非表示"),
     ("S", "対称モードを順に切替"),

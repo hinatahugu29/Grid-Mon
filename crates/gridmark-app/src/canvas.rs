@@ -2,9 +2,17 @@
 
 use eframe::egui::{self, Color32, CursorIcon, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use gridmark_core::CANVAS_SIZE;
-use gridmark_core::document::{Background, Document, Fills, symmetry_points};
+use gridmark_core::document::{Background, Document, Fills, flood_fill, symmetry_points};
 use gridmark_core::geometry::{CellRenderMesh, Point, SpatialIndex, parse_hex_color};
 use gridmark_core::grids::Cell;
+
+/// 描画ツール種別。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaintTool {
+    Brush,
+    Eraser,
+    Bucket,
+}
 
 /// キャンバスのズーム・パン状態。
 #[derive(Debug, Clone, Copy)]
@@ -51,9 +59,10 @@ pub struct CanvasState<'a> {
     pub cells: &'a [Cell],
     pub meshes: &'a [CellRenderMesh],
     pub spatial: &'a SpatialIndex,
+    pub adjacency: &'a [Vec<usize>],
     pub view: &'a mut CanvasView,
     pub active_color_hex: &'a str,
-    pub eraser_mode: bool,
+    pub tool: PaintTool,
     pub show_grid_lines: bool,
     pub stroke_snapshot: &'a mut Option<Fills>,
     pub stroke_changed: &'a mut bool,
@@ -165,8 +174,44 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
                 result.picked_color = Some([r, g, b]);
             }
         }
+    } else if state.tool == PaintTool::Bucket {
+        // 4-A. バケツ塗り（クリック時に連結領域を一括塗り／右クリック・Alt+左で一括消去）
+        let primary_clicked = response.clicked_by(PointerButton::Primary);
+        let secondary_clicked = response.clicked_by(PointerButton::Secondary);
+        if !is_panning && (primary_clicked || secondary_clicked)
+            && let Some(pos) = pointer_pos
+        {
+            let erase = secondary_clicked || (primary_clicked && alt_held);
+            let new_color = if erase {
+                None
+            } else {
+                Some(state.active_color_hex)
+            };
+            let snapshot = state.doc.fills.clone();
+            let pt = to_canvas(pos);
+            let mut any_changed = false;
+            for sp in symmetry_points(pt, state.doc.symmetry) {
+                if let Some(idx) = state.spatial.hit_test(sp, state.cells)
+                    && flood_fill(
+                        state.cells,
+                        state.adjacency,
+                        &mut state.doc.fills,
+                        idx,
+                        new_color,
+                    )
+                {
+                    any_changed = true;
+                }
+            }
+            if any_changed {
+                *state.stroke_snapshot = Some(snapshot);
+                *state.stroke_changed = true;
+                result.modified = true;
+                result.stroke_ended = true;
+            }
+        }
     } else {
-        // 4. 塗り／消しゴム操作（ドラッグ間の線分補間あり）
+        // 4-B. 塗り／消しゴム操作（ドラッグ間の線分補間あり）
         let is_painting_action = !is_panning
             && (response.hovered() || response.dragged())
             && (primary_down || secondary_down)
@@ -180,7 +225,9 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
                 result.stroke_started = true;
             }
 
-            let erase = secondary_down || state.eraser_mode || (primary_down && alt_held);
+            let erase = secondary_down
+                || state.tool == PaintTool::Eraser
+                || (primary_down && alt_held);
             if let Some(pos) = pointer_pos {
                 let curr_pt = to_canvas(pos);
                 let sample_points = interpolate_points(*state.last_paint_pos, curr_pt);
@@ -270,7 +317,7 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
             }
         } else {
             let sym_pts = symmetry_points(pt, state.doc.symmetry);
-            let preview_color = if state.eraser_mode || alt_held {
+            let preview_color = if state.tool == PaintTool::Eraser || alt_held {
                 Color32::from_rgba_unmultiplied(239, 68, 68, 70)
             } else if let Some([r, g, b, _]) = parse_hex_color(state.active_color_hex) {
                 Color32::from_rgba_unmultiplied(r, g, b, 90)

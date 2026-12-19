@@ -509,3 +509,53 @@ pub fn parse_hex_color(hex: &str) -> Option<[u8; 4]> {
 pub fn format_hex_color(rgb: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
 }
+
+/// セル同士が辺を共有している隣接リストを O(V) で構築する（バケツ塗り用）。
+pub fn build_adjacency(cells: &[crate::grids::Cell]) -> Vec<Vec<usize>> {
+    use std::collections::HashMap;
+
+    type QPt = (i64, i64);
+    #[inline]
+    fn quantize(p: Point) -> QPt {
+        ((p[0] * 100.0).round() as i64, (p[1] * 100.0).round() as i64)
+    }
+
+    let mut edge_map: HashMap<(QPt, QPt), Vec<usize>> = HashMap::with_capacity(cells.len() * 4);
+    for (cell_idx, cell) in cells.iter().enumerate() {
+        let n = cell.points.len();
+        if n < 3 {
+            continue;
+        }
+        for i in 0..n {
+            let a = quantize(cell.points[i]);
+            let b = quantize(cell.points[(i + 1) % n]);
+            if a == b {
+                continue;
+            }
+            let key = if a <= b { (a, b) } else { (b, a) };
+            edge_map.entry(key).or_default().push(cell_idx);
+        }
+    }
+
+    let mut adj = vec![Vec::new(); cells.len()];
+    for owners in edge_map.values() {
+        if owners.len() < 2 {
+            continue;
+        }
+        for i in 0..owners.len() {
+            for j in (i + 1)..owners.len() {
+                let u = owners[i];
+                let v = owners[j];
+                if u != v {
+                    if !adj[u].contains(&v) {
+                        adj[u].push(v);
+                    }
+                    if !adj[v].contains(&u) {
+                        adj[v].push(u);
+                    }
+                }
+            }
+        }
+    }
+    adj
+}
