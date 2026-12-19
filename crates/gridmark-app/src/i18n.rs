@@ -40,7 +40,8 @@ pub const TOOL_BUCKET: &str = "バケツ (F)";
 pub const LABEL_PALETTE_PRESET: &str = "パレット";
 pub const LABEL_USED_COLORS: &str = "使用中の色（クリックで選択・右で一括置換）";
 pub const LABEL_CUSTOM_COLOR: &str = "自由色";
-pub const LABEL_SHOW_GRID_LINES: &str = "グリッド線を表示 (G)";
+pub const LABEL_SHOW_GRID_LINES: &str = "グリッド線・対称ガイドを表示 (G)";
+pub const LABEL_CARRY_OVER: &str = "種別切替時に今の絵を写す";
 pub const BTN_RESET_VIEW: &str = "100%に戻す";
 pub const BTN_UNDO: &str = "元に戻す";
 pub const BTN_REDO: &str = "やり直す";
@@ -59,7 +60,8 @@ pub const BTN_CANCEL: &str = "キャンセル";
 pub const DIALOG_SHORTCUTS_TITLE: &str = "ショートカット・操作一覧";
 pub const BTN_CLOSE: &str = "閉じる";
 
-pub const HINT_CONTROLS: &str = "ホイール: ズーム / 中ドラッグ・Space: 移動 / Shift+左: スポイト / F1: 一覧";
+pub const HINT_CONTROLS: &str =
+    "ホイール: ズーム / 中ドラッグ・Space: 移動 / Shift+左: スポイト / F1: 一覧";
 
 pub const SHORTCUT_ROWS: &[(&str, &str)] = &[
     ("左クリック / ドラッグ", "セルを塗る（消しゴム時は消す）"),
@@ -103,6 +105,11 @@ pub fn symmetry_label(sym: Symmetry) -> &'static str {
         Symmetry::Vertical => "上下",
         Symmetry::Both => "上下左右",
         Symmetry::Rotate180 => "180°回転",
+        Symmetry::Rotate4 => "4回回転",
+        Symmetry::Rotate6 => "6回回転",
+        Symmetry::Rotate8 => "8回回転",
+        Symmetry::Kaleido4 => "万華鏡4",
+        Symmetry::Kaleido6 => "万華鏡6",
     }
 }
 

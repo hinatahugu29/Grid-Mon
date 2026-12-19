@@ -5,7 +5,10 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use gridmark_core::CANVAS_SIZE;
-use gridmark_core::document::{Background, Document, Fills, History, Symmetry, sample_document};
+use gridmark_core::document::Fills;
+use gridmark_core::document::{
+    Background, Document, History, Symmetry, remap_fills, sample_document,
+};
 use gridmark_core::export_png::{DEFAULT_PNG_SIZE, export_png_to_file};
 use gridmark_core::export_svg::{
     SvgExportOptions, export_svg_to_file_with_options, render_svg_from_cells_with_options,
@@ -65,7 +68,11 @@ impl GridCache {
 pub struct GridMarkApp {
     doc: Document,
     cache: GridCache,
-    history: History,
+    /// 文書全体（グリッド・対称・背景・塗り）のスナップショット履歴。
+    history: History<Document>,
+    /// 密度変更の連続操作中に、劣化なく写し直すための基準スナップショット。
+    density_session: Option<Document>,
+    carry_over_on_grid_switch: bool,
     view: CanvasView,
     active_color_rgb: [u8; 3],
     palette_preset_idx: usize,
@@ -98,8 +105,14 @@ impl GridMarkApp {
         setup_japanese_fonts(&cc.egui_ctx);
 
         let (doc, status_message) = match autosave::load_autosave() {
-            Some(restored) => (restored, Some("前回の作業状態を自動復元しました".to_string())),
-            None => (sample_document(), Some("サンプルマークを読み込みました".to_string())),
+            Some(restored) => (
+                restored,
+                Some("前回の作業状態を自動復元しました".to_string()),
+            ),
+            None => (
+                sample_document(),
+                Some("サンプルマークを読み込みました".to_string()),
+            ),
         };
 
         let cache = GridCache::build(&doc.grid);
@@ -108,6 +121,8 @@ impl GridMarkApp {
             doc,
             cache,
             history: History::default(),
+            density_session: None,
+            carry_over_on_grid_switch: false,
             view: CanvasView::default(),
             active_color_rgb: [0x2d, 0xd4, 0xbf], // #2dd4bf
             palette_preset_idx: 0,
@@ -154,24 +169,69 @@ impl GridMarkApp {
         self.autosave_pending = false;
     }
 
+    fn restore_snapshot(&mut self, snapshot: Document) {
+        self.doc = snapshot;
+        self.cache.ensure_up_to_date(&self.doc.grid);
+        self.density_session = None;
+        self.mark_dirty();
+    }
+
     fn undo(&mut self) {
-        if let Some(prev) = self.history.undo(self.doc.fills.clone()) {
-            self.doc.fills = prev;
-            self.mark_dirty();
+        if let Some(prev) = self.history.undo(self.doc.clone()) {
+            self.restore_snapshot(prev);
+            self.status_message = Some("元に戻しました".to_string());
         }
     }
 
     fn redo(&mut self) {
-        if let Some(next) = self.history.redo(self.doc.fills.clone()) {
-            self.doc.fills = next;
-            self.mark_dirty();
+        if let Some(next) = self.history.redo(self.doc.clone()) {
+            self.restore_snapshot(next);
+            self.status_message = Some("やり直しました".to_string());
         }
     }
 
+    /// 密度変更を適用し、塗りを新しいグリッドへ幾何的に写し替える。
+    /// `continuing` が true の間（スライダーのドラッグ中）は最初の状態を基準に写し直すため、
+    /// 往復しても絵が劣化せず、Undo も 1 回分にまとまる。
+    fn apply_density_change(&mut self, prev: Document, continuing: bool) {
+        let base = match self.density_session.take() {
+            Some(base) if continuing => base,
+            _ => {
+                self.history.push(prev.clone());
+                prev
+            }
+        };
+        self.cache.ensure_up_to_date(&self.doc.grid);
+        if base.grid == self.doc.grid {
+            self.doc.fills = base.fills.clone();
+        } else {
+            let base_cells = generate_cells(&base.grid);
+            self.doc.fills = remap_fills(&base.fills, &base_cells, &self.cache.cells, false);
+        }
+        self.density_session = Some(base);
+        self.mark_dirty();
+    }
+
+    /// グリッド種別の切替を適用する（設定により現在の絵を新しい種別へ写す）。
+    fn apply_grid_type_change(&mut self, prev: Document) {
+        let old_cells = self.cache.cells.clone();
+        self.cache.ensure_up_to_date(&self.doc.grid);
+        let has_source = old_cells.iter().any(|c| self.doc.fills.contains_key(&c.id));
+        if self.carry_over_on_grid_switch && has_source {
+            self.doc.fills = remap_fills(&self.doc.fills, &old_cells, &self.cache.cells, true);
+            self.status_message = Some(format!(
+                "{} へ絵を写しました",
+                i18n::grid_type_label(self.doc.grid.grid_type)
+            ));
+        }
+        self.history.push(prev);
+        self.density_session = None;
+    }
+
     fn clear_current_grid(&mut self) {
-        let prev = self.doc.fills.clone();
+        let prev = self.doc.clone();
         self.doc.clear_current_grid_fills();
-        if self.doc.fills != prev {
+        if self.doc.fills != prev.fills {
             self.history.push(prev);
             self.mark_dirty();
             self.status_message = Some("現在のグリッドの塗りを消去しました".to_string());
@@ -191,6 +251,7 @@ impl GridMarkApp {
     }
 
     fn cycle_symmetry(&mut self) {
+        self.history.push(self.doc.clone());
         let all = Symmetry::ALL;
         let idx = all
             .iter()
@@ -205,6 +266,7 @@ impl GridMarkApp {
     }
 
     fn cycle_background(&mut self) {
+        self.history.push(self.doc.clone());
         let all = Background::ALL;
         let idx = all
             .iter()
@@ -219,13 +281,14 @@ impl GridMarkApp {
     }
 
     fn adjust_density(&mut self, delta: i32) {
-        let next = (self.doc.grid.density as i32 + delta)
-            .clamp(GridParams::MIN_DENSITY as i32, GridParams::MAX_DENSITY as i32)
-            as u32;
+        let next = (self.doc.grid.density as i32 + delta).clamp(
+            GridParams::MIN_DENSITY as i32,
+            GridParams::MAX_DENSITY as i32,
+        ) as u32;
         if next != self.doc.grid.density {
+            let prev = self.doc.clone();
             self.doc.grid.density = next;
-            self.cache.ensure_up_to_date(&self.doc.grid);
-            self.mark_dirty();
+            self.apply_density_change(prev, false);
             self.status_message = Some(format!("密度: {next}"));
         }
     }
@@ -244,6 +307,7 @@ impl GridMarkApp {
                 self.doc = Document::default();
                 self.cache.ensure_up_to_date(&self.doc.grid);
                 self.history.clear();
+                self.density_session = None;
                 self.view.reset();
                 self.current_path = None;
                 self.dirty = false;
@@ -254,6 +318,7 @@ impl GridMarkApp {
                 self.doc = sample_document();
                 self.cache.ensure_up_to_date(&self.doc.grid);
                 self.history.clear();
+                self.density_session = None;
                 self.view.reset();
                 self.current_path = None;
                 self.dirty = false;
@@ -270,6 +335,7 @@ impl GridMarkApp {
                             self.doc = loaded;
                             self.cache.ensure_up_to_date(&self.doc.grid);
                             self.history.clear();
+                            self.density_session = None;
                             self.view.reset();
                             self.current_path = Some(path.clone());
                             self.dirty = false;
@@ -604,8 +670,7 @@ impl GridMarkApp {
                 ui.label(i18n::DIALOG_UNSAVED_BODY);
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if ui.button(i18n::BTN_SAVE_AND_CONTINUE).clicked()
-                        && self.save_document(false)
+                    if ui.button(i18n::BTN_SAVE_AND_CONTINUE).clicked() && self.save_document(false)
                     {
                         self.pending_action = None;
                         self.execute_action(action, ctx);
@@ -670,12 +735,16 @@ impl eframe::App for GridMarkApp {
             (Some(p), true) => format!(
                 "{} - {} *",
                 i18n::APP_TITLE,
-                p.file_name().and_then(|s| s.to_str()).unwrap_or("document.json")
+                p.file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("document.json")
             ),
             (Some(p), false) => format!(
                 "{} - {}",
                 i18n::APP_TITLE,
-                p.file_name().and_then(|s| s.to_str()).unwrap_or("document.json")
+                p.file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("document.json")
             ),
             (None, true) => format!("{} - 無題 *", i18n::APP_TITLE),
             (None, false) => i18n::APP_TITLE.to_string(),
@@ -766,6 +835,10 @@ impl eframe::App for GridMarkApp {
             .count();
         let used_colors = self.doc.used_colors_in_grid(&self.cache.cells);
 
+        let prev_grid = self.doc.grid.clone();
+        let prev_symmetry = self.doc.symmetry;
+        let prev_background = self.doc.background;
+
         let panel_actions = egui::Panel::right("control_panel")
             .resizable(false)
             .exact_size(270.0)
@@ -779,6 +852,7 @@ impl eframe::App for GridMarkApp {
                     tool: &mut self.tool,
                     show_grid_lines: &mut self.show_grid_lines,
                     merge_same_color_svg: &mut self.merge_same_color_svg,
+                    carry_over_on_grid_switch: &mut self.carry_over_on_grid_switch,
                     png_size: &mut self.png_size,
                     zoom: self.view.zoom,
                     used_colors: &used_colors,
@@ -792,11 +866,27 @@ impl eframe::App for GridMarkApp {
             })
             .inner;
 
-        if panel_actions.grid_changed {
-            self.cache.ensure_up_to_date(&self.doc.grid);
+        let state_changed = self.doc.grid != prev_grid
+            || self.doc.symmetry != prev_symmetry
+            || self.doc.background != prev_background;
+        if state_changed {
+            let mut prev = self.doc.clone();
+            prev.grid = prev_grid.clone();
+            prev.symmetry = prev_symmetry;
+            prev.background = prev_background;
+            if self.doc.grid.grid_type != prev_grid.grid_type {
+                self.apply_grid_type_change(prev);
+            } else if self.doc.grid.density != prev_grid.density {
+                self.apply_density_change(prev, true);
+                self.status_message = Some(format!("密度: {}", self.doc.grid.density));
+            } else {
+                self.history.push(prev);
+            }
+        } else if !panel_actions.density_dragging {
+            self.density_session = None;
         }
         if let Some((from_hex, to_hex)) = panel_actions.replace_color {
-            let prev = self.doc.fills.clone();
+            let prev = self.doc.clone();
             let replaced = self
                 .doc
                 .replace_color_in_grid(&self.cache.cells, &from_hex, &to_hex);
@@ -873,7 +963,9 @@ impl eframe::App for GridMarkApp {
             if let Some(snapshot) = self.stroke_snapshot.take()
                 && self.stroke_changed
             {
-                self.history.push(snapshot);
+                let mut prev = self.doc.clone();
+                prev.fills = snapshot;
+                self.history.push(prev);
             }
             self.stroke_changed = false;
         }

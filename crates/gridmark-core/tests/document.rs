@@ -1,5 +1,5 @@
 use gridmark_core::document::{
-    Background, Document, History, Symmetry, flood_fill, symmetry_points,
+    Background, Document, Fills, History, Symmetry, flood_fill, remap_fills, symmetry_points,
 };
 use gridmark_core::export_png::{DEFAULT_PNG_SIZE, render_png_bytes};
 use gridmark_core::export_svg::{render_svg, render_svg_merged, union_cell_polygons};
@@ -48,7 +48,10 @@ fn document_json_roundtrip_and_broken_json_safety() {
     let parsed = Document::from_json_str(partial).unwrap();
     assert_eq!(parsed.app, "grid-mon");
     assert_eq!(parsed.version, 1);
-    assert_eq!(parsed.fills.get("s-0-0").map(String::as_str), Some("#ffffff"));
+    assert_eq!(
+        parsed.fills.get("s-0-0").map(String::as_str),
+        Some("#ffffff")
+    );
 
     // 壊れた JSON ではエラーになり元の状態を壊さない
     assert!(Document::from_json_str("{ invalid json").is_err());
@@ -96,7 +99,8 @@ fn svg_union_merges_adjacent_cells_and_handles_holes() {
             if r == 1 && c == 1 {
                 continue;
             }
-            doc.fills.insert(format!("s-{r}-{c}"), "#2dd4bf".to_string());
+            doc.fills
+                .insert(format!("s-{r}-{c}"), "#2dd4bf".to_string());
         }
     }
 
@@ -170,13 +174,20 @@ fn flood_fill_and_color_replace_work() {
             if r == 2 && c == 2 {
                 continue;
             }
-            doc.fills.insert(format!("s-{r}-{c}"), "#2dd4bf".to_string());
+            doc.fills
+                .insert(format!("s-{r}-{c}"), "#2dd4bf".to_string());
         }
     }
 
     // 中央 (2,2) をバケツ塗りすると中央1セルだけが塗られること
     let center_idx = cells.iter().position(|c| c.id == "s-2-2").unwrap();
-    assert!(flood_fill(&cells, &adj, &mut doc.fills, center_idx, Some("#f59e0b")));
+    assert!(flood_fill(
+        &cells,
+        &adj,
+        &mut doc.fills,
+        center_idx,
+        Some("#f59e0b")
+    ));
     assert_eq!(doc.fills.get("s-2-2").map(String::as_str), Some("#f59e0b"));
     assert_eq!(doc.fills.get("s-0-0"), None, "枠の外側へ漏れてはいけない");
 
@@ -191,4 +202,112 @@ fn flood_fill_and_color_replace_work() {
     assert_eq!(replaced, 8);
     assert_eq!(doc.fills.get("s-1-1").map(String::as_str), Some("#6366f1"));
     assert_eq!(doc.fills.get("s-2-2").map(String::as_str), Some("#f59e0b"));
+}
+
+fn square_cells(density: u32) -> Vec<gridmark_core::grids::Cell> {
+    generate_cells(&GridParams {
+        grid_type: GridType::Square,
+        density,
+    })
+}
+
+#[test]
+fn rotate4_hits_four_corners() {
+    let cells = square_cells(8);
+    let index = SpatialIndex::build(&cells, 1000.0, 1000.0, 16);
+    let pt = [40.0 + 57.5, 40.0 + 57.5];
+    let pts = symmetry_points(pt, Symmetry::Rotate4);
+    assert_eq!(pts.len(), 4);
+    let mut ids: Vec<String> = pts
+        .iter()
+        .map(|&p| cells[index.hit_test(p, &cells).unwrap()].id.clone())
+        .collect();
+    ids.sort();
+    assert_eq!(ids, vec!["s-0-0", "s-0-7", "s-7-0", "s-7-7"]);
+}
+
+#[test]
+fn kaleido_points_keep_distance_from_center() {
+    let pt = [620.0, 410.0];
+    let r = ((pt[0] - 500.0f64).powi(2) + (pt[1] - 500.0f64).powi(2)).sqrt();
+    for (sym, n) in [
+        (Symmetry::Kaleido4, 8),
+        (Symmetry::Kaleido6, 12),
+        (Symmetry::Rotate8, 8),
+    ] {
+        let pts = symmetry_points(pt, sym);
+        assert_eq!(pts.len(), n);
+        assert_eq!(pts[0], pt);
+        for p in pts {
+            let d = ((p[0] - 500.0).powi(2) + (p[1] - 500.0).powi(2)).sqrt();
+            assert!((d - r).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn symmetry_serde_roundtrip_new_modes() {
+    let doc = Document {
+        symmetry: Symmetry::Kaleido6,
+        ..Document::default()
+    };
+    let json = doc.to_json_pretty().unwrap();
+    assert!(json.contains("\"kaleido6\""));
+    assert_eq!(
+        Document::from_json_str(&json).unwrap().symmetry,
+        Symmetry::Kaleido6
+    );
+}
+
+#[test]
+fn remap_density_up_and_down_preserves_shape() {
+    let c8 = square_cells(8);
+    let c16 = square_cells(16);
+    let mut fills = Fills::new();
+    fills.insert("s-0-0".into(), "#ff0000".into());
+    fills.insert("h-1-1".into(), "#00ff00".into()); // 他グリッドの塗りは保持される
+
+    let up = remap_fills(&fills, &c8, &c16, false);
+    let mut up_ids: Vec<&String> = up.keys().filter(|k| k.starts_with("s-")).collect();
+    up_ids.sort();
+    assert_eq!(up_ids, vec!["s-0-0", "s-0-1", "s-1-0", "s-1-1"]);
+    assert_eq!(up.get("h-1-1").map(String::as_str), Some("#00ff00"));
+
+    let down = remap_fills(&up, &c16, &c8, false);
+    let down_ids: Vec<&String> = down.keys().filter(|k| k.starts_with("s-")).collect();
+    assert_eq!(down_ids, vec!["s-0-0"]);
+    assert_eq!(down.get("s-0-0").map(String::as_str), Some("#ff0000"));
+}
+
+#[test]
+fn remap_across_grid_types_keeps_source() {
+    let square = square_cells(8);
+    let hex = generate_cells(&GridParams {
+        grid_type: GridType::Hex,
+        density: 8,
+    });
+    let mut fills = Fills::new();
+    for c in &square {
+        fills.insert(c.id.clone(), "#123456".into());
+    }
+    let out = remap_fills(&fills, &square, &hex, true);
+    assert_eq!(
+        out.keys().filter(|k| k.starts_with("s-")).count(),
+        square.len()
+    );
+    let hex_filled = out.keys().filter(|k| k.starts_with("h-")).count();
+    assert!(hex_filled > hex.len() / 2, "hex_filled={hex_filled}");
+}
+
+#[test]
+fn history_of_documents_restores_grid_and_symmetry() {
+    let mut history: History<Document> = History::default();
+    let before = Document::default();
+    let mut after = before.clone();
+    after.grid.density = 12;
+    after.symmetry = Symmetry::Rotate6;
+    history.push(before.clone());
+    let restored = history.undo(after.clone()).unwrap();
+    assert_eq!(restored, before);
+    assert_eq!(history.redo(restored).unwrap(), after);
 }

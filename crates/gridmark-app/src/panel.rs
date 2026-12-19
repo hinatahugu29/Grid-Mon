@@ -58,6 +58,8 @@ pub const PALETTE_PRESETS: [PalettePreset; 5] = [
 #[derive(Debug, Default)]
 pub struct PanelActions {
     pub grid_changed: bool,
+    /// 密度スライダーをドラッグ中か（ドラッグ中の連続変更を 1 回の Undo にまとめる）。
+    pub density_dragging: bool,
     pub doc_changed: bool,
     pub reset_view: bool,
     pub replace_color: Option<(String, String)>,
@@ -81,6 +83,7 @@ pub struct PanelState<'a> {
     pub tool: &'a mut PaintTool,
     pub show_grid_lines: &'a mut bool,
     pub merge_same_color_svg: &'a mut bool,
+    pub carry_over_on_grid_switch: &'a mut bool,
     pub png_size: &'a mut u32,
     pub zoom: f32,
     pub used_colors: &'a [(String, usize)],
@@ -115,18 +118,20 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
                 }
             }
         });
+        ui.checkbox(state.carry_over_on_grid_switch, i18n::LABEL_CARRY_OVER);
         ui.separator();
 
         // 2. 密度
         section_heading(ui, i18n::SEC_DENSITY);
         let prev_density = state.doc.grid.density;
-        ui.add(
+        let density_resp = ui.add(
             egui::Slider::new(
                 &mut state.doc.grid.density,
                 GridParams::MIN_DENSITY..=GridParams::MAX_DENSITY,
             )
             .step_by(1.0),
         );
+        actions.density_dragging = density_resp.dragged();
         if state.doc.grid.density != prev_density {
             actions.grid_changed = true;
             actions.doc_changed = true;
@@ -170,7 +175,8 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
                 });
         });
 
-        let current_palette = &PALETTE_PRESETS[(*state.palette_preset_idx).min(PALETTE_PRESETS.len() - 1)].colors;
+        let current_palette =
+            &PALETTE_PRESETS[(*state.palette_preset_idx).min(PALETTE_PRESETS.len() - 1)].colors;
         let active_hex = format_hex_color(*state.active_color_rgb);
         egui::Grid::new("palette_grid")
             .spacing(Vec2::splat(6.0))

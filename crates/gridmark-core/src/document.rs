@@ -6,9 +6,9 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::CANVAS_CENTER;
-use crate::geometry::Point;
+use crate::geometry::{Point, SpatialIndex, polygon_centroid};
 use crate::grids::{Cell, GridParams, GridType};
+use crate::{CANVAS_CENTER, CANVAS_SIZE};
 
 /// セル ID -> "#rrggbb" 形式の色文字列。
 pub type Fills = HashMap<String, String>;
@@ -24,7 +24,11 @@ pub enum Background {
 }
 
 impl Background {
-    pub const ALL: [Background; 3] = [Background::Transparent, Background::White, Background::Black];
+    pub const ALL: [Background; 3] = [
+        Background::Transparent,
+        Background::White,
+        Background::Black,
+    ];
 }
 
 /// 対称塗りモード。
@@ -37,19 +41,57 @@ pub enum Symmetry {
     Vertical,
     Both,
     Rotate180,
+    /// 中心まわり 90° 刻みの 4 回回転対称。
+    Rotate4,
+    /// 中心まわり 60° 刻みの 6 回回転対称（六角形・放射グリッド向け）。
+    Rotate6,
+    /// 中心まわり 45° 刻みの 8 回回転対称（放射グリッド向け）。
+    Rotate8,
+    /// 4 回回転＋鏡映（上下左右＋対角線、万華鏡）。
+    Kaleido4,
+    /// 6 回回転＋鏡映（雪の結晶型の万華鏡）。
+    Kaleido6,
 }
 
 impl Symmetry {
-    pub const ALL: [Symmetry; 5] = [
+    pub const ALL: [Symmetry; 10] = [
         Symmetry::None,
         Symmetry::Horizontal,
         Symmetry::Vertical,
         Symmetry::Both,
         Symmetry::Rotate180,
+        Symmetry::Rotate4,
+        Symmetry::Rotate6,
+        Symmetry::Rotate8,
+        Symmetry::Kaleido4,
+        Symmetry::Kaleido6,
     ];
 }
 
-/// 指定座標に対して、対称モードに応じた反転座標のリストを返す（元の座標を含む）。
+/// 中心まわりの n 回回転（mirror が true なら鏡映も加えた二面体群）の像を返す。
+fn rotational_points(pt: Point, n: u32, mirror: bool) -> Vec<Point> {
+    let dx = pt[0] - CANVAS_CENTER;
+    let dy = pt[1] - CANVAS_CENTER;
+    let mut out = Vec::with_capacity(n as usize * if mirror { 2 } else { 1 });
+    let step = std::f64::consts::TAU / n as f64;
+    let bases: &[(f64, f64)] = if mirror {
+        &[(dx, dy), (-dx, dy)]
+    } else {
+        &[(dx, dy)]
+    };
+    for &(bx, by) in bases {
+        for k in 0..n {
+            let (s, c) = (step * k as f64).sin_cos();
+            out.push([
+                CANVAS_CENTER + bx * c - by * s,
+                CANVAS_CENTER + bx * s + by * c,
+            ]);
+        }
+    }
+    out
+}
+
+/// 指定座標に対して、対称モードに応じた反転・回転座標のリストを返す（先頭は元の座標）。
 pub fn symmetry_points(pt: Point, symmetry: Symmetry) -> Vec<Point> {
     let mx = 2.0 * CANVAS_CENTER - pt[0];
     let my = 2.0 * CANVAS_CENTER - pt[1];
@@ -59,7 +101,74 @@ pub fn symmetry_points(pt: Point, symmetry: Symmetry) -> Vec<Point> {
         Symmetry::Vertical => vec![pt, [pt[0], my]],
         Symmetry::Both => vec![pt, [mx, pt[1]], [pt[0], my], [mx, my]],
         Symmetry::Rotate180 => vec![pt, [mx, my]],
+        Symmetry::Rotate4 => rotational_points(pt, 4, false),
+        Symmetry::Rotate6 => rotational_points(pt, 6, false),
+        Symmetry::Rotate8 => rotational_points(pt, 8, false),
+        Symmetry::Kaleido4 => rotational_points(pt, 4, true),
+        Symmetry::Kaleido6 => rotational_points(pt, 6, true),
     }
+}
+
+/// 旧グリッドのセル群に塗られた色を、新グリッドのセル群へ幾何的に写し替える。
+///
+/// 新セルごとに重心と内側の複数サンプル点で旧グリッドの色を多数決し、
+/// 最多の状態（未塗りを含む・同数なら重心の状態）を採用する。
+/// `to` に属する既存の塗りは置き換えられる。`keep_source` が false なら `from` の塗りは取り除く
+/// （密度変更時）。true なら残す（別グリッドへ写す場合）。その他のグリッドの塗りは保持する。
+pub fn remap_fills(fills: &Fills, from: &[Cell], to: &[Cell], keep_source: bool) -> Fills {
+    let mut out = fills.clone();
+    if !keep_source {
+        for cell in from {
+            out.remove(&cell.id);
+        }
+    }
+    for cell in to {
+        out.remove(&cell.id);
+    }
+    if !from.iter().any(|c| fills.contains_key(&c.id)) {
+        return out;
+    }
+
+    let index = SpatialIndex::build(from, CANVAS_SIZE, CANVAS_SIZE, 32);
+    let sample_color = |pt: Point| -> Option<&String> {
+        index
+            .hit_test(pt, from)
+            .and_then(|idx| fills.get(&from[idx].id))
+    };
+
+    for cell in to {
+        if cell.points.len() < 3 {
+            continue;
+        }
+        let center = polygon_centroid(&cell.points);
+        let mut samples: Vec<Option<&String>> = Vec::with_capacity(cell.points.len() + 1);
+        samples.push(sample_color(center));
+        for p in &cell.points {
+            samples.push(sample_color([
+                center[0] + (p[0] - center[0]) * 0.6,
+                center[1] + (p[1] - center[1]) * 0.6,
+            ]));
+        }
+        let mut votes: Vec<(Option<&String>, usize)> = Vec::with_capacity(4);
+        for color in samples {
+            if let Some(entry) = votes.iter_mut().find(|(c, _)| *c == color) {
+                entry.1 += 1;
+            } else {
+                votes.push((color, 1));
+            }
+        }
+        // 同数の場合は先に登録された（重心の）状態を優先する
+        let mut best: Option<(Option<&String>, usize)> = None;
+        for &(color, count) in &votes {
+            if best.is_none_or(|(_, b)| count > b) {
+                best = Some((color, count));
+            }
+        }
+        if let Some((Some(color), _)) = best {
+            out.insert(cell.id.clone(), color.clone());
+        }
+    }
+    out
 }
 
 fn default_app_name() -> String {
@@ -165,45 +274,44 @@ impl Document {
 
     /// 指定パスから JSON を読み込む。
     pub fn load_from_file(path: &Path) -> Result<Self, String> {
-        let text =
-            fs::read_to_string(path).map_err(|e| format!("ファイルの読み込みに失敗しました: {e}"))?;
-        Self::from_json_str(&text)
-            .map_err(|e| format!("JSON の解析に失敗しました: {e}"))
+        let text = fs::read_to_string(path)
+            .map_err(|e| format!("ファイルの読み込みに失敗しました: {e}"))?;
+        Self::from_json_str(&text).map_err(|e| format!("JSON の解析に失敗しました: {e}"))
     }
 }
 
-/// 塗り状態の Undo / Redo 履歴管理。
+/// Undo / Redo 履歴管理（既定は塗り状態のみ、アプリでは文書全体のスナップショットを保持）。
 #[derive(Debug, Clone)]
-pub struct History {
-    undo_stack: Vec<Fills>,
-    redo_stack: Vec<Fills>,
+pub struct History<T = Fills> {
+    undo_stack: VecDeque<T>,
+    redo_stack: Vec<T>,
     max_entries: usize,
 }
 
-impl Default for History {
+impl<T: PartialEq> Default for History<T> {
     fn default() -> Self {
         Self::new(100)
     }
 }
 
-impl History {
+impl<T: PartialEq> History<T> {
     pub fn new(max_entries: usize) -> Self {
         Self {
-            undo_stack: Vec::new(),
+            undo_stack: VecDeque::new(),
             redo_stack: Vec::new(),
             max_entries: max_entries.max(1),
         }
     }
 
-    /// 変更前の塗りスナップショットを積む。
-    pub fn push(&mut self, snapshot: Fills) {
-        if self.undo_stack.last() == Some(&snapshot) {
+    /// 変更前のスナップショットを積む（直前と同一なら無視）。
+    pub fn push(&mut self, snapshot: T) {
+        if self.undo_stack.back() == Some(&snapshot) {
             return;
         }
         if self.undo_stack.len() >= self.max_entries {
-            self.undo_stack.remove(0);
+            self.undo_stack.pop_front();
         }
-        self.undo_stack.push(snapshot);
+        self.undo_stack.push_back(snapshot);
         self.redo_stack.clear();
     }
 
@@ -215,17 +323,17 @@ impl History {
         !self.redo_stack.is_empty()
     }
 
-    /// Undo を実行し、復元すべき塗り状態を返す。
-    pub fn undo(&mut self, current: Fills) -> Option<Fills> {
-        let prev = self.undo_stack.pop()?;
+    /// Undo を実行し、復元すべき状態を返す。
+    pub fn undo(&mut self, current: T) -> Option<T> {
+        let prev = self.undo_stack.pop_back()?;
         self.redo_stack.push(current);
         Some(prev)
     }
 
-    /// Redo を実行し、復元すべき塗り状態を返す。
-    pub fn redo(&mut self, current: Fills) -> Option<Fills> {
+    /// Redo を実行し、復元すべき状態を返す。
+    pub fn redo(&mut self, current: T) -> Option<T> {
         let next = self.redo_stack.pop()?;
-        self.undo_stack.push(current);
+        self.undo_stack.push_back(current);
         Some(next)
     }
 
@@ -303,22 +411,36 @@ pub fn sample_document() -> Document {
     let amber = "#f59e0b";
 
     let teal_cells = [
-        (1, 2), (1, 3), (1, 4), (1, 5),
-        (2, 1), (2, 6),
-        (3, 1), (3, 6),
-        (4, 1), (4, 6),
-        (5, 1), (5, 6),
-        (6, 2), (6, 3), (6, 4), (6, 5),
+        (1, 2),
+        (1, 3),
+        (1, 4),
+        (1, 5),
+        (2, 1),
+        (2, 6),
+        (3, 1),
+        (3, 6),
+        (4, 1),
+        (4, 6),
+        (5, 1),
+        (5, 6),
+        (6, 2),
+        (6, 3),
+        (6, 4),
+        (6, 5),
     ];
     for (r, c) in teal_cells {
         doc.fills.insert(format!("s-{r}-{c}"), teal.to_string());
     }
 
     let indigo_cells = [
-        (2, 3), (2, 4),
-        (3, 2), (3, 5),
-        (4, 2), (4, 5),
-        (5, 3), (5, 4),
+        (2, 3),
+        (2, 4),
+        (3, 2),
+        (3, 5),
+        (4, 2),
+        (4, 5),
+        (5, 3),
+        (5, 4),
     ];
     for (r, c) in indigo_cells {
         doc.fills.insert(format!("s-{r}-{c}"), indigo.to_string());

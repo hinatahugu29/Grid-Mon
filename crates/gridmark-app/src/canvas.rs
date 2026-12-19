@@ -1,10 +1,12 @@
 //! キャンバス描画（メッシュ一括投入）とポインタ操作（ズーム・パン・スポイト・補間塗り）。
 
-use eframe::egui::{self, Color32, CursorIcon, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Vec2};
-use gridmark_core::CANVAS_SIZE;
-use gridmark_core::document::{Background, Document, Fills, flood_fill, symmetry_points};
+use eframe::egui::{
+    self, Color32, CursorIcon, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Vec2,
+};
+use gridmark_core::document::{Background, Document, Fills, Symmetry, flood_fill, symmetry_points};
 use gridmark_core::geometry::{CellRenderMesh, Point, SpatialIndex, parse_hex_color};
 use gridmark_core::grids::Cell;
+use gridmark_core::{CANVAS_CENTER, CANVAS_SIZE};
 
 /// 描画ツール種別。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,8 +126,8 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
     let primary_down = ui.input(|i| i.pointer.primary_down());
     let secondary_down = ui.input(|i| i.pointer.secondary_down());
 
-    let is_panning = (response.hovered() || response.dragged())
-        && (middle_down || (space_held && primary_down));
+    let is_panning =
+        (response.hovered() || response.dragged()) && (middle_down || (space_held && primary_down));
 
     if is_panning {
         let delta = ui.input(|i| i.pointer.delta());
@@ -161,8 +163,10 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
     }
 
-    let is_eyedropper_click =
-        !is_panning && (response.hovered() || response.dragged()) && primary_down && eyedropper_held;
+    let is_eyedropper_click = !is_panning
+        && (response.hovered() || response.dragged())
+        && primary_down
+        && eyedropper_held;
 
     if is_eyedropper_click {
         if let Some(pos) = pointer_pos {
@@ -178,7 +182,8 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
         // 4-A. バケツ塗り（クリック時に連結領域を一括塗り／右クリック・Alt+左で一括消去）
         let primary_clicked = response.clicked_by(PointerButton::Primary);
         let secondary_clicked = response.clicked_by(PointerButton::Secondary);
-        if !is_panning && (primary_clicked || secondary_clicked)
+        if !is_panning
+            && (primary_clicked || secondary_clicked)
             && let Some(pos) = pointer_pos
         {
             let erase = secondary_clicked || (primary_clicked && alt_held);
@@ -225,9 +230,8 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
                 result.stroke_started = true;
             }
 
-            let erase = secondary_down
-                || state.tool == PaintTool::Eraser
-                || (primary_down && alt_held);
+            let erase =
+                secondary_down || state.tool == PaintTool::Eraser || (primary_down && alt_held);
             if let Some(pos) = pointer_pos {
                 let curr_pt = to_canvas(pos);
                 let sample_points = interpolate_points(*state.last_paint_pos, curr_pt);
@@ -251,10 +255,10 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
                                     .map(|c| c.as_str() != state.active_color_hex)
                                     .unwrap_or(true);
                                 if needs_update {
-                                    state
-                                        .doc
-                                        .fills
-                                        .insert(cell_id.clone(), state.active_color_hex.to_string());
+                                    state.doc.fills.insert(
+                                        cell_id.clone(),
+                                        state.active_color_hex.to_string(),
+                                    );
                                     *state.stroke_changed = true;
                                     result.modified = true;
                                 }
@@ -326,7 +330,12 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
             };
             for sp in sym_pts {
                 if let Some(idx) = state.spatial.hit_test(sp, state.cells) {
-                    append_cell_mesh(&mut hover_mesh, &state.meshes[idx], preview_color, to_screen);
+                    append_cell_mesh(
+                        &mut hover_mesh,
+                        &state.meshes[idx],
+                        preview_color,
+                        to_screen,
+                    );
                 }
             }
         }
@@ -352,6 +361,47 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
             let pts: Vec<Pos2> = mesh.vertices.iter().map(|&v| to_screen(v)).collect();
             canvas_painter.add(Shape::closed_line(pts, stroke));
         }
+    }
+
+    // 5-4b. 対称ガイド（鏡映軸は直線、回転対称は中心からの放射線）
+    if state.show_grid_lines && state.doc.symmetry != Symmetry::None {
+        let guide = Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 114, 182, 120));
+        let center = [CANVAS_CENTER, CANVAS_CENTER];
+        let center_f = [CANVAS_CENTER as f32, CANVAS_CENTER as f32];
+        let radius = CANVAS_SIZE * 0.5;
+        let at = |deg: f64, r: f64| -> [f32; 2] {
+            let a = deg.to_radians();
+            [
+                (center[0] + r * a.cos()) as f32,
+                (center[1] + r * a.sin()) as f32,
+            ]
+        };
+        let (mirror_axes, spokes): (Vec<f64>, u32) = match state.doc.symmetry {
+            Symmetry::None => (vec![], 0),
+            Symmetry::Horizontal => (vec![90.0], 0),
+            Symmetry::Vertical => (vec![0.0], 0),
+            Symmetry::Both => (vec![0.0, 90.0], 0),
+            Symmetry::Rotate180 => (vec![], 2),
+            Symmetry::Rotate4 => (vec![], 4),
+            Symmetry::Rotate6 => (vec![], 6),
+            Symmetry::Rotate8 => (vec![], 8),
+            Symmetry::Kaleido4 => ((0..4).map(|k| k as f64 * 45.0).collect(), 0),
+            Symmetry::Kaleido6 => ((0..6).map(|k| k as f64 * 30.0).collect(), 0),
+        };
+        for deg in mirror_axes {
+            canvas_painter.line_segment(
+                [
+                    to_screen(at(deg, radius)),
+                    to_screen(at(deg + 180.0, radius)),
+                ],
+                guide,
+            );
+        }
+        for k in 0..spokes {
+            let deg = -90.0 + 360.0 * k as f64 / spokes as f64;
+            canvas_painter.line_segment([to_screen(center_f), to_screen(at(deg, radius))], guide);
+        }
+        canvas_painter.circle_filled(to_screen(center_f), 2.5, guide.color);
     }
 
     // 5-5. キャンバス外枠
