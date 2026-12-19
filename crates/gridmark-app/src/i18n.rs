@@ -1,0 +1,103 @@
+//! UI 表示文字列の集約（将来の多言語化に備えて一箇所で管理）。
+
+use gridmark_core::document::{Background, Symmetry};
+use gridmark_core::grids::GridType;
+
+pub const APP_TITLE: &str = "GridMark";
+
+pub const MENU_FILE: &str = "ファイル";
+pub const MENU_NEW: &str = "新規作成 (Ctrl+N)";
+pub const MENU_LOAD_SAMPLE: &str = "サンプルを読み込む";
+pub const MENU_OPEN: &str = "開く... (Ctrl+O)";
+pub const MENU_SAVE: &str = "保存 (Ctrl+S)";
+pub const MENU_SAVE_AS: &str = "名前を付けて保存... (Ctrl+Shift+S)";
+pub const MENU_EXPORT_SVG: &str = "SVG 書き出し... (Ctrl+E)";
+pub const MENU_EXPORT_PNG: &str = "PNG 書き出し (1024×1024)...";
+
+pub const MENU_EDIT: &str = "編集";
+pub const MENU_UNDO: &str = "元に戻す (Ctrl+Z)";
+pub const MENU_REDO: &str = "やり直す (Ctrl+Shift+Z)";
+pub const MENU_CLEAR_GRID: &str = "現在のグリッドを全消去";
+
+pub const MENU_HELP: &str = "ヘルプ";
+pub const MENU_SHORTCUTS: &str = "ショートカット一覧 (F1)";
+
+pub const SEC_GRID_TYPE: &str = "グリッド種別";
+pub const SEC_DENSITY: &str = "密度";
+pub const SEC_COLOR: &str = "色";
+pub const SEC_SYMMETRY: &str = "対称";
+pub const SEC_BACKGROUND: &str = "背景";
+pub const SEC_DISPLAY: &str = "表示";
+pub const SEC_EDIT: &str = "編集";
+pub const SEC_EXPORT: &str = "書き出し";
+
+pub const TOOL_BRUSH: &str = "塗る (B)";
+pub const TOOL_ERASER: &str = "消しゴム (E)";
+pub const LABEL_CUSTOM_COLOR: &str = "自由色";
+pub const LABEL_SHOW_GRID_LINES: &str = "グリッド線を表示 (G)";
+pub const BTN_RESET_VIEW: &str = "100%に戻す";
+pub const BTN_UNDO: &str = "元に戻す";
+pub const BTN_REDO: &str = "やり直す";
+pub const BTN_CLEAR: &str = "全消去";
+pub const BTN_EXPORT_SVG: &str = "SVG 書き出し";
+pub const BTN_EXPORT_PNG: &str = "PNG 書き出し";
+
+pub const DIALOG_UNSAVED_TITLE: &str = "未保存の変更があります";
+pub const DIALOG_UNSAVED_BODY: &str = "変更を保存せずに続行しますか？";
+pub const BTN_SAVE_AND_CONTINUE: &str = "保存して続行";
+pub const BTN_DISCARD_AND_CONTINUE: &str = "破棄して続行";
+pub const BTN_CANCEL: &str = "キャンセル";
+
+pub const DIALOG_SHORTCUTS_TITLE: &str = "ショートカット・操作一覧";
+pub const BTN_CLOSE: &str = "閉じる";
+
+pub const HINT_CONTROLS: &str = "ホイール: ズーム / 中ドラッグ・Space: 移動 / Shift+左: スポイト / F1: 一覧";
+
+pub const SHORTCUT_ROWS: &[(&str, &str)] = &[
+    ("左クリック / ドラッグ", "セルを塗る（消しゴム時は消す）"),
+    ("右ドラッグ / Alt + 左", "セルを消す"),
+    ("Shift + 左 / I + 左", "スポイト（セルの色を拾う）"),
+    ("マウスホイール", "カーソル位置を中心にズーム"),
+    ("中ドラッグ / Space + 左", "キャンバスを移動（パン）"),
+    ("中ダブルクリック / R / Ctrl+0", "ズーム・位置をリセット"),
+    ("+ / -", "段階ズームイン / アウト"),
+    ("B / E", "塗る / 消しゴム切替"),
+    ("1〜9, 0", "パレットの 1〜10 番の色を選択"),
+    ("G", "グリッド線の表示／非表示"),
+    ("S", "対称モードを順に切替"),
+    ("[ / ]", "グリッド密度を -1 / +1"),
+    ("Tab", "背景を順に切替（透明 / 白 / 黒）"),
+    ("Ctrl+Z / Ctrl+Shift+Z", "元に戻す / やり直す"),
+    ("Ctrl+N / Ctrl+O", "新規作成 / 開く"),
+    ("Ctrl+S / Ctrl+Shift+S", "保存 / 名前を付けて保存"),
+    ("Ctrl+E", "SVG 書き出し"),
+    ("F1 / ?", "このショートカット一覧を表示"),
+];
+
+pub fn grid_type_label(gt: GridType) -> &'static str {
+    match gt {
+        GridType::Square => "四角",
+        GridType::Diag => "四角＋対角線",
+        GridType::Tri => "三角形",
+        GridType::Hex => "六角形",
+        GridType::Polar => "放射・同心円",
+    }
+}
+
+pub fn symmetry_label(sym: Symmetry) -> &'static str {
+    match sym {
+        Symmetry::None => "なし",
+        Symmetry::Horizontal => "左右",
+        Symmetry::Vertical => "上下",
+        Symmetry::Both => "上下左右",
+        Symmetry::Rotate180 => "180°回転",
+    }
+}
+
+pub fn background_label(bg: Background) -> &'static str {
+    match bg {
+        Background::Transparent => "透明",
+        Background::White => "白",
+        Background::Black => "黒",
+    }
+}

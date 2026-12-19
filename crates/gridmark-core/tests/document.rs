@@ -1,0 +1,104 @@
+use gridmark_core::document::{Background, Document, History, Symmetry, symmetry_points};
+use gridmark_core::export_png::{DEFAULT_PNG_SIZE, render_png_bytes};
+use gridmark_core::export_svg::render_svg;
+use gridmark_core::geometry::SpatialIndex;
+use gridmark_core::grids::{GridParams, GridType, generate_cells};
+
+#[test]
+fn symmetry_horizontal_hits_mirrored_cell() {
+    let params = GridParams {
+        grid_type: GridType::Square,
+        density: 8,
+    };
+    let cells = generate_cells(&params);
+    let index = SpatialIndex::build(&cells, 1000.0, 1000.0, 16);
+
+    // 左端列 (row=0, col=0) の中心付近をクリック
+    let pt = [40.0 + 57.5, 40.0 + 57.5];
+    let pts = symmetry_points(pt, Symmetry::Horizontal);
+    assert_eq!(pts.len(), 2);
+
+    let hit0 = index.hit_test(pts[0], &cells).unwrap();
+    let hit1 = index.hit_test(pts[1], &cells).unwrap();
+    assert_eq!(cells[hit0].id, "s-0-0");
+    assert_eq!(cells[hit1].id, "s-0-7");
+}
+
+#[test]
+fn document_json_roundtrip_and_broken_json_safety() {
+    let mut doc = Document::default();
+    doc.grid = GridParams {
+        grid_type: GridType::Hex,
+        density: 10,
+    };
+    doc.background = Background::Black;
+    doc.symmetry = Symmetry::Both;
+    doc.fills.insert("h-0-0".to_string(), "#2dd4bf".to_string());
+
+    let json = doc.to_json_pretty().unwrap();
+    let loaded = Document::from_json_str(&json).unwrap();
+    assert_eq!(doc, loaded);
+
+    // 未知フィールドは無視、欠落は既定値補完
+    let partial = r##"{ "unknown_future_field": 123, "fills": { "s-0-0": "#ffffff" } }"##;
+    let parsed = Document::from_json_str(partial).unwrap();
+    assert_eq!(parsed.app, "gridmark");
+    assert_eq!(parsed.version, 1);
+    assert_eq!(parsed.fills.get("s-0-0").map(String::as_str), Some("#ffffff"));
+
+    // 壊れた JSON ではエラーになり元の状態を壊さない
+    assert!(Document::from_json_str("{ invalid json").is_err());
+}
+
+#[test]
+fn svg_export_contains_only_filled_polygons_and_no_grid_lines() {
+    let mut doc = Document::default();
+    doc.grid = GridParams {
+        grid_type: GridType::Square,
+        density: 4,
+    };
+    doc.background = Background::Transparent;
+    doc.fills.insert("s-0-0".to_string(), "#2dd4bf".to_string());
+    doc.fills.insert("s-0-1".to_string(), "#2dd4bf".to_string());
+    doc.fills.insert("s-1-1".to_string(), "#f59e0b".to_string());
+
+    let svg = render_svg(&doc);
+    assert_eq!(svg.matches("<polygon ").count(), 3);
+    assert!(!svg.contains("<line"), "グリッド線を含めてはいけない");
+    assert!(!svg.contains("<rect"), "透明背景では背景 rect を出さない");
+    assert!(svg.contains(r##"<g fill="#2dd4bf">"##));
+    assert!(svg.contains(r##"<g fill="#f59e0b">"##));
+
+    // 白背景のテスト
+    doc.background = Background::White;
+    let svg_white = render_svg(&doc);
+    assert!(svg_white.contains(r##"fill="#ffffff""##));
+}
+
+#[test]
+fn png_export_produces_valid_png_signature() {
+    let mut doc = Document::default();
+    doc.fills.insert("s-0-0".to_string(), "#2dd4bf".to_string());
+    let bytes = render_png_bytes(&doc, DEFAULT_PNG_SIZE).unwrap();
+    assert!(bytes.len() > 64);
+    assert_eq!(&bytes[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+}
+
+#[test]
+fn history_undo_redo_works() {
+    let mut history = History::default();
+    let mut current = std::collections::HashMap::new();
+
+    history.push(current.clone());
+    current.insert("s-0-0".to_string(), "#111111".to_string());
+
+    assert!(history.can_undo());
+    assert!(!history.can_redo());
+
+    current = history.undo(current).unwrap();
+    assert!(current.is_empty());
+    assert!(history.can_redo());
+
+    current = history.redo(current).unwrap();
+    assert_eq!(current.get("s-0-0").map(String::as_str), Some("#111111"));
+}

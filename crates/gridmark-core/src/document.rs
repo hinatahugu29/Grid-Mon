@@ -1,0 +1,253 @@
+//! ドキュメント状態、対称座標計算、Undo/Redo 履歴、JSON 保存/読込。
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::CANVAS_CENTER;
+use crate::geometry::Point;
+use crate::grids::{GridParams, GridType};
+
+/// セル ID -> "#rrggbb" 形式の色文字列。
+pub type Fills = HashMap<String, String>;
+
+/// 背景種別。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Background {
+    #[default]
+    Transparent,
+    White,
+    Black,
+}
+
+impl Background {
+    pub const ALL: [Background; 3] = [Background::Transparent, Background::White, Background::Black];
+}
+
+/// 対称塗りモード。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Symmetry {
+    #[default]
+    None,
+    Horizontal,
+    Vertical,
+    Both,
+    Rotate180,
+}
+
+impl Symmetry {
+    pub const ALL: [Symmetry; 5] = [
+        Symmetry::None,
+        Symmetry::Horizontal,
+        Symmetry::Vertical,
+        Symmetry::Both,
+        Symmetry::Rotate180,
+    ];
+}
+
+/// 指定座標に対して、対称モードに応じた反転座標のリストを返す（元の座標を含む）。
+pub fn symmetry_points(pt: Point, symmetry: Symmetry) -> Vec<Point> {
+    let mx = 2.0 * CANVAS_CENTER - pt[0];
+    let my = 2.0 * CANVAS_CENTER - pt[1];
+    match symmetry {
+        Symmetry::None => vec![pt],
+        Symmetry::Horizontal => vec![pt, [mx, pt[1]]],
+        Symmetry::Vertical => vec![pt, [pt[0], my]],
+        Symmetry::Both => vec![pt, [mx, pt[1]], [pt[0], my], [mx, my]],
+        Symmetry::Rotate180 => vec![pt, [mx, my]],
+    }
+}
+
+fn default_app_name() -> String {
+    "gridmark".to_string()
+}
+
+fn default_version() -> u32 {
+    1
+}
+
+/// ドキュメント JSON スキーマ。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Document {
+    #[serde(default = "default_app_name")]
+    pub app: String,
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub grid: GridParams,
+    #[serde(default)]
+    pub background: Background,
+    #[serde(default)]
+    pub symmetry: Symmetry,
+    #[serde(default)]
+    pub fills: Fills,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self {
+            app: default_app_name(),
+            version: default_version(),
+            grid: GridParams::default(),
+            background: Background::Transparent,
+            symmetry: Symmetry::None,
+            fills: Fills::new(),
+        }
+    }
+}
+
+impl Document {
+    /// 現在のグリッド種別に属する塗りだけを全消去する。
+    pub fn clear_current_grid_fills(&mut self) {
+        let prefix = format!("{}-", self.grid.grid_type.id_prefix());
+        self.fills.retain(|k, _| !k.starts_with(&prefix));
+    }
+
+    /// JSON 文字列へシリアライズする。
+    pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
+    /// JSON 文字列からデシリアライズする（未知フィールドは無視、欠落は既定値補完）。
+    pub fn from_json_str(json: &str) -> Result<Self, serde_json::Error> {
+        let mut doc: Document = serde_json::from_str(json)?;
+        doc.grid.density = doc.grid.clamped_density();
+        Ok(doc)
+    }
+
+    /// 指定パスへ JSON 保存する。
+    pub fn save_to_file(&self, path: &Path) -> Result<(), String> {
+        let json = self
+            .to_json_pretty()
+            .map_err(|e| format!("JSON シリアライズに失敗しました: {e}"))?;
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("ディレクトリの作成に失敗しました: {e}"))?;
+        }
+        fs::write(path, json).map_err(|e| format!("ファイルの書き込みに失敗しました: {e}"))
+    }
+
+    /// 指定パスから JSON を読み込む。
+    pub fn load_from_file(path: &Path) -> Result<Self, String> {
+        let text =
+            fs::read_to_string(path).map_err(|e| format!("ファイルの読み込みに失敗しました: {e}"))?;
+        Self::from_json_str(&text)
+            .map_err(|e| format!("JSON の解析に失敗しました: {e}"))
+    }
+}
+
+/// 塗り状態の Undo / Redo 履歴管理。
+#[derive(Debug, Clone)]
+pub struct History {
+    undo_stack: Vec<Fills>,
+    redo_stack: Vec<Fills>,
+    max_entries: usize,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self::new(100)
+    }
+}
+
+impl History {
+    pub fn new(max_entries: usize) -> Self {
+        Self {
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    /// 変更前の塗りスナップショットを積む。
+    pub fn push(&mut self, snapshot: Fills) {
+        if self.undo_stack.last() == Some(&snapshot) {
+            return;
+        }
+        if self.undo_stack.len() >= self.max_entries {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(snapshot);
+        self.redo_stack.clear();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    /// Undo を実行し、復元すべき塗り状態を返す。
+    pub fn undo(&mut self, current: Fills) -> Option<Fills> {
+        let prev = self.undo_stack.pop()?;
+        self.redo_stack.push(current);
+        Some(prev)
+    }
+
+    /// Redo を実行し、復元すべき塗り状態を返す。
+    pub fn redo(&mut self, current: Fills) -> Option<Fills> {
+        let next = self.redo_stack.pop()?;
+        self.undo_stack.push(current);
+        Some(next)
+    }
+
+    pub fn clear(&mut self) {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+    }
+}
+
+/// 初回起動時に表示する幾何学的なサンプルマーク。
+pub fn sample_document() -> Document {
+    let mut doc = Document {
+        grid: GridParams {
+            grid_type: GridType::Square,
+            density: 8,
+        },
+        background: Background::Transparent,
+        symmetry: Symmetry::Both,
+        ..Document::default()
+    };
+
+    // 幾何学的な「G / ダイヤ」風の対称マーク（8x8）
+    let teal = "#2dd4bf";
+    let indigo = "#6366f1";
+    let amber = "#f59e0b";
+
+    let teal_cells = [
+        (1, 2), (1, 3), (1, 4), (1, 5),
+        (2, 1), (2, 6),
+        (3, 1), (3, 6),
+        (4, 1), (4, 6),
+        (5, 1), (5, 6),
+        (6, 2), (6, 3), (6, 4), (6, 5),
+    ];
+    for (r, c) in teal_cells {
+        doc.fills.insert(format!("s-{r}-{c}"), teal.to_string());
+    }
+
+    let indigo_cells = [
+        (2, 3), (2, 4),
+        (3, 2), (3, 5),
+        (4, 2), (4, 5),
+        (5, 3), (5, 4),
+    ];
+    for (r, c) in indigo_cells {
+        doc.fills.insert(format!("s-{r}-{c}"), indigo.to_string());
+    }
+
+    let amber_cells = [(3, 3), (3, 4), (4, 3), (4, 4)];
+    for (r, c) in amber_cells {
+        doc.fills.insert(format!("s-{r}-{c}"), amber.to_string());
+    }
+
+    doc
+}

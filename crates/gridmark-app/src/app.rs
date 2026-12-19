@@ -1,0 +1,854 @@
+//! アプリケーション状態・画面遷移・ファイル操作・キーボードショートカット。
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use gridmark_core::CANVAS_SIZE;
+use gridmark_core::document::{Background, Document, Fills, History, Symmetry, sample_document};
+use gridmark_core::export_png::{DEFAULT_PNG_SIZE, export_png_to_file};
+use gridmark_core::export_svg::export_svg_to_file;
+use gridmark_core::geometry::{
+    CellRenderMesh, Point, SpatialIndex, build_cell_meshes, format_hex_color, parse_hex_color,
+};
+use gridmark_core::grids::{Cell, GridParams, generate_cells};
+
+use crate::autosave;
+use crate::canvas::{CanvasState, CanvasView, show_canvas};
+use crate::i18n;
+use crate::panel::{PALETTE, PanelState, show_panel};
+
+/// 未保存確認ダイアログ後に実行する保留アクション。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingAction {
+    NewDocument,
+    LoadSample,
+    OpenDocument,
+    CloseApp,
+}
+
+/// グリッド生成・メッシュ・空間インデックスのキャッシュ。
+struct GridCache {
+    params: GridParams,
+    cells: Vec<Cell>,
+    meshes: Vec<CellRenderMesh>,
+    spatial: SpatialIndex,
+}
+
+impl GridCache {
+    fn build(params: &GridParams) -> Self {
+        let cells = generate_cells(params);
+        let meshes = build_cell_meshes(&cells);
+        let grid_dim = if cells.len() > 1000 { 32 } else { 16 };
+        let spatial = SpatialIndex::build(&cells, CANVAS_SIZE, CANVAS_SIZE, grid_dim);
+        Self {
+            params: params.clone(),
+            cells,
+            meshes,
+            spatial,
+        }
+    }
+
+    fn ensure_up_to_date(&mut self, params: &GridParams) {
+        if &self.params != params {
+            *self = Self::build(params);
+        }
+    }
+}
+
+pub struct GridMarkApp {
+    doc: Document,
+    cache: GridCache,
+    history: History,
+    view: CanvasView,
+    active_color_rgb: [u8; 3],
+    eraser_mode: bool,
+    show_grid_lines: bool,
+
+    // ストローク中の Undo スナップショットと補間用座標
+    stroke_snapshot: Option<Fills>,
+    stroke_changed: bool,
+    last_paint_pos: Option<Point>,
+
+    // ファイル・未保存・自動保存管理
+    current_path: Option<PathBuf>,
+    dirty: bool,
+    autosave_pending: bool,
+    last_edit_time: Option<Instant>,
+    status_message: Option<String>,
+
+    // モーダル状態
+    pending_action: Option<PendingAction>,
+    allow_close: bool,
+    show_shortcuts_help: bool,
+}
+
+impl GridMarkApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        setup_visuals(&cc.egui_ctx);
+        setup_japanese_fonts(&cc.egui_ctx);
+
+        let (doc, status_message) = match autosave::load_autosave() {
+            Some(restored) => (restored, Some("前回の作業状態を自動復元しました".to_string())),
+            None => (sample_document(), Some("サンプルマークを読み込みました".to_string())),
+        };
+
+        let cache = GridCache::build(&doc.grid);
+
+        Self {
+            doc,
+            cache,
+            history: History::default(),
+            view: CanvasView::default(),
+            active_color_rgb: [0x2d, 0xd4, 0xbf], // #2dd4bf
+            eraser_mode: false,
+            show_grid_lines: true,
+            stroke_snapshot: None,
+            stroke_changed: false,
+            last_paint_pos: None,
+            current_path: None,
+            dirty: false,
+            autosave_pending: false,
+            last_edit_time: None,
+            status_message,
+            pending_action: None,
+            allow_close: false,
+            show_shortcuts_help: false,
+        }
+    }
+
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.autosave_pending = true;
+        self.last_edit_time = Some(Instant::now());
+    }
+
+    fn maybe_flush_autosave(&mut self) {
+        if !self.autosave_pending {
+            return;
+        }
+        let should_flush = self
+            .last_edit_time
+            .map(|t| t.elapsed() >= Duration::from_millis(800))
+            .unwrap_or(true);
+        if should_flush {
+            let _ = autosave::save_autosave(&self.doc);
+            self.autosave_pending = false;
+        }
+    }
+
+    fn flush_autosave_now(&mut self) {
+        let _ = autosave::save_autosave(&self.doc);
+        self.autosave_pending = false;
+    }
+
+    fn undo(&mut self) {
+        if let Some(prev) = self.history.undo(self.doc.fills.clone()) {
+            self.doc.fills = prev;
+            self.mark_dirty();
+        }
+    }
+
+    fn redo(&mut self) {
+        if let Some(next) = self.history.redo(self.doc.fills.clone()) {
+            self.doc.fills = next;
+            self.mark_dirty();
+        }
+    }
+
+    fn clear_current_grid(&mut self) {
+        let prev = self.doc.fills.clone();
+        self.doc.clear_current_grid_fills();
+        if self.doc.fills != prev {
+            self.history.push(prev);
+            self.mark_dirty();
+            self.status_message = Some("現在のグリッドの塗りを消去しました".to_string());
+        }
+    }
+
+    fn select_palette_index(&mut self, index: usize) {
+        if let Some(hex) = PALETTE.get(index)
+            && let Some([r, g, b, _]) = parse_hex_color(hex)
+        {
+            self.active_color_rgb = [r, g, b];
+            self.eraser_mode = false;
+        }
+    }
+
+    fn cycle_symmetry(&mut self) {
+        let all = Symmetry::ALL;
+        let idx = all
+            .iter()
+            .position(|&s| s == self.doc.symmetry)
+            .unwrap_or(0);
+        self.doc.symmetry = all[(idx + 1) % all.len()];
+        self.mark_dirty();
+        self.status_message = Some(format!(
+            "対称モード: {}",
+            i18n::symmetry_label(self.doc.symmetry)
+        ));
+    }
+
+    fn cycle_background(&mut self) {
+        let all = Background::ALL;
+        let idx = all
+            .iter()
+            .position(|&b| b == self.doc.background)
+            .unwrap_or(0);
+        self.doc.background = all[(idx + 1) % all.len()];
+        self.mark_dirty();
+        self.status_message = Some(format!(
+            "背景: {}",
+            i18n::background_label(self.doc.background)
+        ));
+    }
+
+    fn adjust_density(&mut self, delta: i32) {
+        let next = (self.doc.grid.density as i32 + delta)
+            .clamp(GridParams::MIN_DENSITY as i32, GridParams::MAX_DENSITY as i32)
+            as u32;
+        if next != self.doc.grid.density {
+            self.doc.grid.density = next;
+            self.cache.ensure_up_to_date(&self.doc.grid);
+            self.mark_dirty();
+            self.status_message = Some(format!("密度: {next}"));
+        }
+    }
+
+    fn request_action(&mut self, action: PendingAction, ctx: &egui::Context) {
+        if self.dirty {
+            self.pending_action = Some(action);
+        } else {
+            self.execute_action(action, ctx);
+        }
+    }
+
+    fn execute_action(&mut self, action: PendingAction, ctx: &egui::Context) {
+        match action {
+            PendingAction::NewDocument => {
+                self.doc = Document::default();
+                self.cache.ensure_up_to_date(&self.doc.grid);
+                self.history.clear();
+                self.view.reset();
+                self.current_path = None;
+                self.dirty = false;
+                self.flush_autosave_now();
+                self.status_message = Some("新規ドキュメントを作成しました".to_string());
+            }
+            PendingAction::LoadSample => {
+                self.doc = sample_document();
+                self.cache.ensure_up_to_date(&self.doc.grid);
+                self.history.clear();
+                self.view.reset();
+                self.current_path = None;
+                self.dirty = false;
+                self.flush_autosave_now();
+                self.status_message = Some("サンプルマークを読み込みました".to_string());
+            }
+            PendingAction::OpenDocument => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("GridMark ドキュメント", &["json"])
+                    .pick_file()
+                {
+                    match Document::load_from_file(&path) {
+                        Ok(loaded) => {
+                            self.doc = loaded;
+                            self.cache.ensure_up_to_date(&self.doc.grid);
+                            self.history.clear();
+                            self.view.reset();
+                            self.current_path = Some(path.clone());
+                            self.dirty = false;
+                            self.flush_autosave_now();
+                            self.status_message = Some(format!(
+                                "読み込みました: {}",
+                                path.file_name()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("document.json")
+                            ));
+                        }
+                        Err(err) => {
+                            self.status_message = Some(format!("読込エラー: {err}"));
+                        }
+                    }
+                }
+            }
+            PendingAction::CloseApp => {
+                self.flush_autosave_now();
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn save_document(&mut self, save_as: bool) -> bool {
+        let target_path = if !save_as && self.current_path.is_some() {
+            self.current_path.clone()
+        } else {
+            rfd::FileDialog::new()
+                .add_filter("GridMark ドキュメント", &["json"])
+                .set_file_name("logo.json")
+                .save_file()
+        };
+
+        let Some(path) = target_path else {
+            return false;
+        };
+
+        match self.doc.save_to_file(&path) {
+            Ok(()) => {
+                self.current_path = Some(path.clone());
+                self.dirty = false;
+                self.flush_autosave_now();
+                self.status_message = Some(format!(
+                    "保存しました: {}",
+                    path.file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("logo.json")
+                ));
+                true
+            }
+            Err(err) => {
+                self.status_message = Some(format!("保存エラー: {err}"));
+                false
+            }
+        }
+    }
+
+    fn export_svg(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("SVG 画像", &["svg"])
+            .set_file_name("logo.svg")
+            .save_file()
+        {
+            match export_svg_to_file(&self.doc, &self.cache.cells, &path) {
+                Ok(()) => {
+                    self.status_message = Some(format!(
+                        "SVG を書き出しました: {}",
+                        path.file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("logo.svg")
+                    ));
+                }
+                Err(err) => {
+                    self.status_message = Some(format!("SVG 書き出しエラー: {err}"));
+                }
+            }
+        }
+    }
+
+    fn export_png(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("PNG 画像", &["png"])
+            .set_file_name("logo.png")
+            .save_file()
+        {
+            match export_png_to_file(&self.doc, &self.cache.cells, DEFAULT_PNG_SIZE, &path) {
+                Ok(()) => {
+                    self.status_message = Some(format!(
+                        "PNG (1024×1024) を書き出しました: {}",
+                        path.file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("logo.png")
+                    ));
+                }
+                Err(err) => {
+                    self.status_message = Some(format!("PNG 書き出しエラー: {err}"));
+                }
+            }
+        }
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // ヘルプウィンドウを Esc で閉じる
+        if self.show_shortcuts_help && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.show_shortcuts_help = false;
+            return;
+        }
+
+        if ctx.egui_wants_keyboard_input() || self.pending_action.is_some() {
+            return;
+        }
+
+        let mut act_undo = false;
+        let mut act_redo = false;
+        let mut act_new = false;
+        let mut act_open = false;
+        let mut act_save = false;
+        let mut act_save_as = false;
+        let mut act_export_svg = false;
+        let mut act_brush = false;
+        let mut act_toggle_eraser = false;
+        let mut act_toggle_grid = false;
+        let mut act_cycle_sym = false;
+        let mut act_cycle_bg = false;
+        let mut act_density_delta: i32 = 0;
+        let mut act_reset_view = false;
+        let mut act_zoom_factor: Option<f32> = None;
+        let mut act_palette_idx: Option<usize> = None;
+        let mut act_toggle_help = false;
+
+        ctx.input(|i| {
+            let cmd = i.modifiers.command;
+            let shift = i.modifiers.shift;
+            let alt = i.modifiers.alt;
+            let plain = !cmd && !alt;
+
+            // ファイル・編集系 (Ctrl / Cmd)
+            if cmd && !shift && i.key_pressed(egui::Key::Z) {
+                act_undo = true;
+            }
+            if (cmd && shift && i.key_pressed(egui::Key::Z)) || (cmd && i.key_pressed(egui::Key::Y))
+            {
+                act_redo = true;
+            }
+            if cmd && !shift && i.key_pressed(egui::Key::N) {
+                act_new = true;
+            }
+            if cmd && !shift && i.key_pressed(egui::Key::O) {
+                act_open = true;
+            }
+            if cmd && !shift && i.key_pressed(egui::Key::S) {
+                act_save = true;
+            }
+            if cmd && shift && i.key_pressed(egui::Key::S) {
+                act_save_as = true;
+            }
+            if cmd && !shift && i.key_pressed(egui::Key::E) {
+                act_export_svg = true;
+            }
+            if cmd && i.key_pressed(egui::Key::Num0) {
+                act_reset_view = true;
+            }
+
+            // ズーム (+/-)
+            if i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals) {
+                act_zoom_factor = Some(1.25);
+            }
+            if i.key_pressed(egui::Key::Minus) {
+                act_zoom_factor = Some(0.8);
+            }
+
+            // ヘルプ (F1 または ?)
+            if i.key_pressed(egui::Key::F1) || (plain && i.key_pressed(egui::Key::Questionmark)) {
+                act_toggle_help = true;
+            }
+
+            // 単体キー操作
+            if plain && !shift {
+                if i.key_pressed(egui::Key::B) {
+                    act_brush = true;
+                }
+                if i.key_pressed(egui::Key::E) {
+                    act_toggle_eraser = true;
+                }
+                if i.key_pressed(egui::Key::G) {
+                    act_toggle_grid = true;
+                }
+                if i.key_pressed(egui::Key::S) {
+                    act_cycle_sym = true;
+                }
+                if i.key_pressed(egui::Key::Tab) {
+                    act_cycle_bg = true;
+                }
+                if i.key_pressed(egui::Key::R) {
+                    act_reset_view = true;
+                }
+                if i.key_pressed(egui::Key::OpenBracket) {
+                    act_density_delta -= 1;
+                }
+                if i.key_pressed(egui::Key::CloseBracket) {
+                    act_density_delta += 1;
+                }
+
+                // パレット 1..9, 0
+                let num_keys = [
+                    (egui::Key::Num1, 0),
+                    (egui::Key::Num2, 1),
+                    (egui::Key::Num3, 2),
+                    (egui::Key::Num4, 3),
+                    (egui::Key::Num5, 4),
+                    (egui::Key::Num6, 5),
+                    (egui::Key::Num7, 6),
+                    (egui::Key::Num8, 7),
+                    (egui::Key::Num9, 8),
+                    (egui::Key::Num0, 9),
+                ];
+                for (key, idx) in num_keys {
+                    if i.key_pressed(key) {
+                        act_palette_idx = Some(idx);
+                    }
+                }
+            }
+        });
+
+        if act_toggle_help {
+            self.show_shortcuts_help = !self.show_shortcuts_help;
+        }
+        if act_undo {
+            self.undo();
+        }
+        if act_redo {
+            self.redo();
+        }
+        if act_new {
+            self.request_action(PendingAction::NewDocument, ctx);
+        }
+        if act_open {
+            self.request_action(PendingAction::OpenDocument, ctx);
+        }
+        if act_save {
+            self.save_document(false);
+        }
+        if act_save_as {
+            self.save_document(true);
+        }
+        if act_export_svg {
+            self.export_svg();
+        }
+        if act_brush {
+            self.eraser_mode = false;
+        }
+        if act_toggle_eraser {
+            self.eraser_mode = !self.eraser_mode;
+        }
+        if act_toggle_grid {
+            self.show_grid_lines = !self.show_grid_lines;
+        }
+        if act_cycle_sym {
+            self.cycle_symmetry();
+        }
+        if act_cycle_bg {
+            self.cycle_background();
+        }
+        if act_density_delta != 0 {
+            self.adjust_density(act_density_delta);
+        }
+        if act_reset_view {
+            self.view.reset();
+        }
+        if let Some(factor) = act_zoom_factor {
+            self.view.zoom_by(factor);
+        }
+        if let Some(idx) = act_palette_idx {
+            self.select_palette_index(idx);
+        }
+    }
+
+    fn handle_close_request(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if self.dirty && !self.allow_close {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.pending_action = Some(PendingAction::CloseApp);
+            } else {
+                self.flush_autosave_now();
+            }
+        }
+    }
+
+    fn show_unsaved_dialog(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.pending_action else {
+            return;
+        };
+
+        egui::Window::new(i18n::DIALOG_UNSAVED_TITLE)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(i18n::DIALOG_UNSAVED_BODY);
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button(i18n::BTN_SAVE_AND_CONTINUE).clicked()
+                        && self.save_document(false)
+                    {
+                        self.pending_action = None;
+                        self.execute_action(action, ctx);
+                    }
+                    if ui.button(i18n::BTN_DISCARD_AND_CONTINUE).clicked() {
+                        self.dirty = false;
+                        self.pending_action = None;
+                        self.execute_action(action, ctx);
+                    }
+                    if ui.button(i18n::BTN_CANCEL).clicked() {
+                        self.pending_action = None;
+                    }
+                });
+            });
+    }
+
+    fn show_shortcuts_dialog(&mut self, ctx: &egui::Context) {
+        if !self.show_shortcuts_help {
+            return;
+        }
+
+        let mut open = self.show_shortcuts_help;
+        egui::Window::new(i18n::DIALOG_SHORTCUTS_TITLE)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                egui::Grid::new("shortcuts_table")
+                    .striped(true)
+                    .spacing([18.0, 6.0])
+                    .show(ui, |ui| {
+                        for &(key, desc) in i18n::SHORTCUT_ROWS {
+                            ui.monospace(key);
+                            ui.label(desc);
+                            ui.end_row();
+                        }
+                    });
+                ui.add_space(10.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(i18n::BTN_CLOSE).clicked() {
+                        self.show_shortcuts_help = false;
+                    }
+                });
+            });
+        if !open {
+            self.show_shortcuts_help = false;
+        }
+    }
+}
+
+impl eframe::App for GridMarkApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+
+        self.handle_close_request(&ctx);
+        self.handle_shortcuts(&ctx);
+        self.maybe_flush_autosave();
+
+        // タイトル更新（未保存マーク付き）
+        let title = match (&self.current_path, self.dirty) {
+            (Some(p), true) => format!(
+                "{} - {} *",
+                i18n::APP_TITLE,
+                p.file_name().and_then(|s| s.to_str()).unwrap_or("document.json")
+            ),
+            (Some(p), false) => format!(
+                "{} - {}",
+                i18n::APP_TITLE,
+                p.file_name().and_then(|s| s.to_str()).unwrap_or("document.json")
+            ),
+            (None, true) => format!("{} - 無題 *", i18n::APP_TITLE),
+            (None, false) => i18n::APP_TITLE.to_string(),
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+
+        // 上部メニューバー
+        egui::Panel::top("top_menu_bar").show(ui, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.menu_button(i18n::MENU_FILE, |ui| {
+                    if ui.button(i18n::MENU_NEW).clicked() {
+                        ui.close();
+                        self.request_action(PendingAction::NewDocument, &ctx);
+                    }
+                    if ui.button(i18n::MENU_LOAD_SAMPLE).clicked() {
+                        ui.close();
+                        self.request_action(PendingAction::LoadSample, &ctx);
+                    }
+                    ui.separator();
+                    if ui.button(i18n::MENU_OPEN).clicked() {
+                        ui.close();
+                        self.request_action(PendingAction::OpenDocument, &ctx);
+                    }
+                    if ui.button(i18n::MENU_SAVE).clicked() {
+                        ui.close();
+                        self.save_document(false);
+                    }
+                    if ui.button(i18n::MENU_SAVE_AS).clicked() {
+                        ui.close();
+                        self.save_document(true);
+                    }
+                    ui.separator();
+                    if ui.button(i18n::MENU_EXPORT_SVG).clicked() {
+                        ui.close();
+                        self.export_svg();
+                    }
+                    if ui.button(i18n::MENU_EXPORT_PNG).clicked() {
+                        ui.close();
+                        self.export_png();
+                    }
+                });
+
+                ui.menu_button(i18n::MENU_EDIT, |ui| {
+                    if ui
+                        .add_enabled(self.history.can_undo(), egui::Button::new(i18n::MENU_UNDO))
+                        .clicked()
+                    {
+                        ui.close();
+                        self.undo();
+                    }
+                    if ui
+                        .add_enabled(self.history.can_redo(), egui::Button::new(i18n::MENU_REDO))
+                        .clicked()
+                    {
+                        ui.close();
+                        self.redo();
+                    }
+                    ui.separator();
+                    if ui.button(i18n::MENU_CLEAR_GRID).clicked() {
+                        ui.close();
+                        self.clear_current_grid();
+                    }
+                });
+
+                ui.menu_button(i18n::MENU_HELP, |ui| {
+                    if ui.button(i18n::MENU_SHORTCUTS).clicked() {
+                        ui.close();
+                        self.show_shortcuts_help = true;
+                    }
+                });
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.small(i18n::HINT_CONTROLS);
+                });
+            });
+        });
+
+        // 右側操作パネル
+        let filled_in_current = self
+            .cache
+            .cells
+            .iter()
+            .filter(|c| self.doc.fills.contains_key(&c.id))
+            .count();
+
+        let panel_actions = egui::Panel::right("control_panel")
+            .resizable(false)
+            .exact_size(270.0)
+            .show(ui, |ui| {
+                let mut panel_state = PanelState {
+                    doc: &mut self.doc,
+                    active_color_rgb: &mut self.active_color_rgb,
+                    eraser_mode: &mut self.eraser_mode,
+                    show_grid_lines: &mut self.show_grid_lines,
+                    zoom: self.view.zoom,
+                    can_undo: self.history.can_undo(),
+                    can_redo: self.history.can_redo(),
+                    cell_count: self.cache.cells.len(),
+                    filled_count: filled_in_current,
+                    status_message: self.status_message.as_deref(),
+                };
+                show_panel(ui, &mut panel_state)
+            })
+            .inner;
+
+        if panel_actions.grid_changed {
+            self.cache.ensure_up_to_date(&self.doc.grid);
+        }
+        if panel_actions.doc_changed {
+            self.mark_dirty();
+        }
+        if panel_actions.reset_view {
+            self.view.reset();
+        }
+        if panel_actions.undo {
+            self.undo();
+        }
+        if panel_actions.redo {
+            self.redo();
+        }
+        if panel_actions.clear_grid {
+            self.clear_current_grid();
+        }
+        if panel_actions.export_svg {
+            self.export_svg();
+        }
+        if panel_actions.export_png {
+            self.export_png();
+        }
+
+        // 左側メインキャンバス
+        let active_hex = format_hex_color(self.active_color_rgb);
+        let canvas_interaction = egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                let mut canvas_state = CanvasState {
+                    doc: &mut self.doc,
+                    cells: &self.cache.cells,
+                    meshes: &self.cache.meshes,
+                    spatial: &self.cache.spatial,
+                    view: &mut self.view,
+                    active_color_hex: &active_hex,
+                    eraser_mode: self.eraser_mode,
+                    show_grid_lines: self.show_grid_lines,
+                    stroke_snapshot: &mut self.stroke_snapshot,
+                    stroke_changed: &mut self.stroke_changed,
+                    last_paint_pos: &mut self.last_paint_pos,
+                };
+                show_canvas(ui, &mut canvas_state)
+            })
+            .inner;
+
+        if let Some(rgb) = canvas_interaction.picked_color {
+            self.active_color_rgb = rgb;
+            self.eraser_mode = false;
+            self.status_message = Some(format!("色を拾いました: {}", format_hex_color(rgb)));
+        }
+        if canvas_interaction.modified {
+            self.mark_dirty();
+        }
+        if canvas_interaction.stroke_ended {
+            if let Some(snapshot) = self.stroke_snapshot.take()
+                && self.stroke_changed
+            {
+                self.history.push(snapshot);
+            }
+            self.stroke_changed = false;
+        }
+
+        // モーダル群
+        self.show_unsaved_dialog(&ctx);
+        self.show_shortcuts_dialog(&ctx);
+    }
+}
+
+fn setup_visuals(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.window_fill = egui::Color32::from_rgb(24, 27, 34);
+    visuals.panel_fill = egui::Color32::from_rgb(28, 31, 39);
+    ctx.set_visuals(visuals);
+}
+
+fn setup_japanese_fonts(ctx: &egui::Context) {
+    #[cfg(target_os = "windows")]
+    let candidates = [
+        r"C:\Windows\Fonts\meiryo.ttc",
+        r"C:\Windows\Fonts\YuGothR.ttc",
+        r"C:\Windows\Fonts\msgothic.ttc",
+    ];
+    #[cfg(target_os = "macos")]
+    let candidates = [
+        "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    ];
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let candidates = [
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    ];
+
+    for path in candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert(
+                "jp_system".to_owned(),
+                egui::FontData::from_owned(bytes).into(),
+            );
+            fonts
+                .families
+                .entry(egui::FontFamily::Proportional)
+                .or_default()
+                .insert(0, "jp_system".to_owned());
+            fonts
+                .families
+                .entry(egui::FontFamily::Monospace)
+                .or_default()
+                .push("jp_system".to_owned());
+            ctx.set_fonts(fonts);
+            break;
+        }
+    }
+}
