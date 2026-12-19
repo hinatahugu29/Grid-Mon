@@ -44,6 +44,26 @@ fn diag_grid_counts_and_area() {
 }
 
 #[test]
+fn circle_in_square_grid_counts_and_area() {
+    for density in [3, 8, 12] {
+        let cells = generate_cells(&GridParams {
+            grid_type: GridType::CircleInSquare,
+            density,
+        });
+        assert_eq!(cells.len(), (density * density * 5) as usize);
+        let ids: HashSet<&str> = cells.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids.len(), cells.len());
+
+        let total_area: f64 = cells.iter().map(|c| polygon_area(&c.points)).sum();
+        let expected_area = DRAW_SIZE * DRAW_SIZE;
+        assert!(
+            (total_area - expected_area).abs() < 1e-2,
+            "円 in 四角の面積合計が描画領域と一致すること: got {total_area}, expected {expected_area}"
+        );
+    }
+}
+
+#[test]
 fn all_grid_types_deterministic_and_unique_ids() {
     for grid_type in GridType::ALL {
         for density in [3, 8, 24] {

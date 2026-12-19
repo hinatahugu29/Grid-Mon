@@ -81,6 +81,9 @@ pub fn grid_type_label(gt: GridType) -> &'static str {
         GridType::Tri => "三角形",
         GridType::Hex => "六角形",
         GridType::Polar => "放射・同心円",
+        GridType::Iso => "アイソメトリック",
+        GridType::Diamond => "ダイヤモンド",
+        GridType::CircleInSquare => "円 in 四角",
     }
 }
 

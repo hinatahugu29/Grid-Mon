@@ -16,15 +16,21 @@ pub enum GridType {
     Tri,
     Hex,
     Polar,
+    Iso,
+    Diamond,
+    CircleInSquare,
 }
 
 impl GridType {
-    pub const ALL: [GridType; 5] = [
+    pub const ALL: [GridType; 8] = [
         GridType::Square,
         GridType::Diag,
         GridType::Tri,
         GridType::Hex,
         GridType::Polar,
+        GridType::Iso,
+        GridType::Diamond,
+        GridType::CircleInSquare,
     ];
 
     pub fn id_prefix(self) -> &'static str {
@@ -34,6 +40,9 @@ impl GridType {
             GridType::Tri => "t",
             GridType::Hex => "h",
             GridType::Polar => "p",
+            GridType::Iso => "i",
+            GridType::Diamond => "m",
+            GridType::CircleInSquare => "c",
         }
     }
 }
@@ -80,6 +89,9 @@ pub fn generate_cells(params: &GridParams) -> Vec<Cell> {
         GridType::Tri => generate_tri(density),
         GridType::Hex => generate_hex(density),
         GridType::Polar => generate_polar(density),
+        GridType::Iso => generate_iso(density),
+        GridType::Diamond => generate_diamond(density),
+        GridType::CircleInSquare => generate_circle_in_square(density),
     }
 }
 
@@ -308,6 +320,164 @@ fn generate_polar(density: u32) -> Vec<Cell> {
                 id: format!("p-{ring}-{sector}"),
                 points,
             });
+        }
+    }
+    cells
+}
+
+/// 6. アイソメトリックグリッド（縦線＋±30°斜線の正三角形格子、中心対称）
+fn generate_iso(n: u32) -> Vec<Cell> {
+    let side = DRAW_SIZE / n as f64;
+    let half_s = side * 0.5;
+    let col_w = side * 3.0_f64.sqrt() * 0.5;
+
+    let draw_bbox = BoundingBox {
+        min_x: DRAW_MIN,
+        min_y: DRAW_MIN,
+        max_x: DRAW_MAX,
+        max_y: DRAW_MAX,
+    };
+
+    let max_cols = ((DRAW_SIZE * 0.5) / col_w).ceil() as i32 + 1;
+    let max_rows = ((DRAW_SIZE * 0.5) / side).ceil() as i32 + 2;
+
+    let mut cells = Vec::new();
+    for c in -max_cols..max_cols {
+        let x0 = CANVAS_CENTER + c as f64 * col_w;
+        let x1 = x0 + col_w;
+        let y_shift = if c.rem_euclid(2) != 0 { half_s } else { 0.0 };
+
+        for r in -max_rows..=max_rows {
+            let y0 = CANVAS_CENTER + r as f64 * side + y_shift;
+
+            // 右向き三角形
+            let right_tri = vec![[x0, y0], [x1, y0 + half_s], [x0, y0 + side]];
+            if let Some(bbox) = BoundingBox::from_points(&right_tri)
+                && bbox.intersects(&draw_bbox)
+            {
+                let clipped = clip_polygon_to_rect(&right_tri, 0.0, 0.0, CANVAS_SIZE, CANVAS_SIZE);
+                if clipped.len() >= 3 {
+                    cells.push(Cell {
+                        id: format!("i-{r}-{c}-r"),
+                        points: clipped,
+                    });
+                }
+            }
+
+            // 左向き三角形
+            let left_tri = vec![[x1, y0 - half_s], [x1, y0 + half_s], [x0, y0]];
+            if let Some(bbox) = BoundingBox::from_points(&left_tri)
+                && bbox.intersects(&draw_bbox)
+            {
+                let clipped = clip_polygon_to_rect(&left_tri, 0.0, 0.0, CANVAS_SIZE, CANVAS_SIZE);
+                if clipped.len() >= 3 {
+                    cells.push(Cell {
+                        id: format!("i-{r}-{c}-l"),
+                        points: clipped,
+                    });
+                }
+            }
+        }
+    }
+    cells
+}
+
+/// 7. ダイヤモンドグリッド（45°回転スクエア格子、中心 (0,0) 対称）
+fn generate_diamond(n: u32) -> Vec<Cell> {
+    let step = DRAW_SIZE / n as f64;
+    let half = step * 0.5;
+
+    let draw_bbox = BoundingBox {
+        min_x: DRAW_MIN,
+        min_y: DRAW_MIN,
+        max_x: DRAW_MAX,
+        max_y: DRAW_MAX,
+    };
+
+    let range = ((DRAW_SIZE * 0.5) / half).ceil() as i32 + 2;
+    let mut cells = Vec::new();
+    for r in -range..=range {
+        for c in -range..=range {
+            if (r + c).rem_euclid(2) != 0 {
+                continue;
+            }
+            let cx = CANVAS_CENTER + c as f64 * half;
+            let cy = CANVAS_CENTER + r as f64 * half;
+
+            let raw = vec![
+                [cx, cy - half],
+                [cx + half, cy],
+                [cx, cy + half],
+                [cx - half, cy],
+            ];
+            if let Some(bbox) = BoundingBox::from_points(&raw)
+                && bbox.intersects(&draw_bbox)
+            {
+                let clipped = clip_polygon_to_rect(&raw, 0.0, 0.0, CANVAS_SIZE, CANVAS_SIZE);
+                if clipped.len() >= 3 {
+                    cells.push(Cell {
+                        id: format!("m-{r}-{c}"),
+                        points: clipped,
+                    });
+                }
+            }
+        }
+    }
+    cells
+}
+
+/// 8. 円 in 四角グリッド（各正方形を内接円＋4隅のスパンドレルに5分割、バウハウス系）
+fn generate_circle_in_square(n: u32) -> Vec<Cell> {
+    let step = DRAW_SIZE / n as f64;
+    let rad = step * 0.5;
+    let arc_steps: usize = 6; // 90度あたり6分割（全周24頂点）
+
+    let mut cells = Vec::with_capacity((n * n * 5) as usize);
+
+    for r in 0..n {
+        let y0 = DRAW_MIN + r as f64 * step;
+        let y1 = y0 + step;
+        let cy = y0 + rad;
+
+        for c in 0..n {
+            let x0 = DRAW_MIN + c as f64 * step;
+            let x1 = x0 + step;
+            let cx = x0 + rad;
+
+            // 1) 内接円（時計回り: 0 -> 2PI）
+            let circle_pts: Vec<Point> = (0..(arc_steps * 4))
+                .map(|k| {
+                    let a = (k as f64) * (2.0 * PI) / ((arc_steps * 4) as f64);
+                    [cx + rad * a.cos(), cy + rad * a.sin()]
+                })
+                .collect();
+            cells.push(Cell {
+                id: format!("c-{r}-{c}-in"),
+                points: circle_pts,
+            });
+
+            // 2) 4隅のスパンドレル（各角 + 90度円弧）
+            // SVG座標系（y下向き）での角度: 0=右, PI/2=下, PI=左, 3PI/2=上
+            let corners = [
+                ("tl", [x0, y0], PI, 1.5 * PI),       // 左上: 左中点 -> 上中点
+                ("tr", [x1, y0], 1.5 * PI, 2.0 * PI), // 右上: 上中点 -> 右中点
+                ("br", [x1, y1], 0.0, 0.5 * PI),      // 右下: 右中点 -> 下中点
+                ("bl", [x0, y1], 0.5 * PI, PI),       // 左下: 下中点 -> 左中点
+            ];
+
+            for (tag, corner_pt, a_start, a_end) in corners {
+                let mut pts = Vec::with_capacity(arc_steps + 2);
+                pts.push(corner_pt);
+                for s in 0..=arc_steps {
+                    let t = s as f64 / arc_steps as f64;
+                    let a = a_start + (a_end - a_start) * t;
+                    pts.push([cx + rad * a.cos(), cy + rad * a.sin()]);
+                }
+                cells.push(Cell {
+                    id: format!("c-{r}-{c}-{tag}"),
+                    points: pts,
+                });
+            }
         }
     }
     cells
