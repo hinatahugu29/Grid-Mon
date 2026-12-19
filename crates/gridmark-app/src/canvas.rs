@@ -225,7 +225,7 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
         if let Some(pos) = pointer_pos {
             let pt = to_canvas(pos);
             if let Some(idx) = state.spatial.hit_test(pt, state.cells)
-                && let Some(hex) = state.doc.fills.get(&state.cells[idx].id)
+                && let Some(hex) = state.doc.visible_fills().get(&state.cells[idx].id)
                 && let Some([r, g, b, _]) = parse_hex_color(hex)
             {
                 result.picked_color = Some([r, g, b]);
@@ -459,9 +459,11 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
     }
 
     // 5-2. 塗り済みセルを単一メッシュで GPU へ一括投入
+    // 表示中の全レイヤーを重ねた塗りを描く
+    let visible_fills = state.doc.visible_fills();
     let mut fill_mesh = Mesh::default();
     for (cell, mesh) in state.cells.iter().zip(state.meshes.iter()) {
-        let Some(hex) = state.doc.fills.get(&cell.id) else {
+        let Some(hex) = visible_fills.get(&cell.id) else {
             continue;
         };
         let Some([r, g, b, a]) = parse_hex_color(hex) else {

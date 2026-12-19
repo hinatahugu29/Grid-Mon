@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Color32, Mesh, Pos2, Shape, Stroke, Vec2};
 use gridmark_core::CANVAS_SIZE;
-use gridmark_core::document::{Background, Document, Symmetry};
+use gridmark_core::document::{Background, Document, MAX_LAYERS, Symmetry};
 use gridmark_core::export_common::{ExportOptions, MAX_CORNER, MAX_GAP, MAX_PADDING};
 use gridmark_core::geometry::{CellRenderMesh, format_hex_color, parse_hex_color};
 use gridmark_core::grids::{Cell, GridParams, GridType};
@@ -104,6 +104,12 @@ pub struct PanelActions {
     pub clear_selection: bool,
     pub select_all: bool,
     pub open_variations: bool,
+    pub layer_select: Option<usize>,
+    pub layer_visibility: Option<(usize, bool)>,
+    pub layer_add: bool,
+    pub layer_remove: bool,
+    pub layer_move: Option<isize>,
+    pub layer_merge_down: bool,
     pub load_underlay: bool,
     pub clear_underlay: bool,
 }
@@ -410,6 +416,71 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
         });
         ui.separator();
 
+        // 6b. レイヤー（上が手前）
+        section_heading(ui, i18n::SEC_LAYERS);
+        let count = state.doc.layer_count();
+        let active = state.doc.active_layer.min(count - 1);
+        for i in (0..count).rev() {
+            let (name, visible) = match state.doc.layers.get(i) {
+                Some(l) => (l.name.clone(), l.visible),
+                None => ("レイヤー 1".to_string(), true),
+            };
+            let cells_in_grid = {
+                let fills = state.doc.layer_fills(i);
+                state.cells.iter().filter(|c| fills.contains_key(&c.id)).count()
+            };
+            ui.horizontal(|ui| {
+                let mut vis = visible;
+                if ui
+                    .checkbox(&mut vis, "")
+                    .on_hover_text(i18n::HINT_LAYER_VISIBLE)
+                    .changed()
+                {
+                    actions.layer_visibility = Some((i, vis));
+                }
+                let label = format!("{name}（{cells_in_grid}）");
+                if ui.selectable_label(i == active, label).clicked() && i != active {
+                    actions.layer_select = Some(i);
+                }
+            });
+        }
+        if !state.doc.active_layer_visible() {
+            ui.colored_label(Color32::from_rgb(251, 191, 36), i18n::WARN_LAYER_HIDDEN);
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(count < MAX_LAYERS, egui::Button::new(i18n::BTN_LAYER_ADD).small())
+                .clicked()
+            {
+                actions.layer_add = true;
+            }
+            if ui
+                .add_enabled(count > 1, egui::Button::new(i18n::BTN_LAYER_REMOVE).small())
+                .clicked()
+            {
+                actions.layer_remove = true;
+            }
+            if ui
+                .add_enabled(active + 1 < count, egui::Button::new(i18n::BTN_LAYER_UP).small())
+                .clicked()
+            {
+                actions.layer_move = Some(1);
+            }
+            if ui
+                .add_enabled(active > 0, egui::Button::new(i18n::BTN_LAYER_DOWN).small())
+                .clicked()
+            {
+                actions.layer_move = Some(-1);
+            }
+            if ui
+                .add_enabled(active > 0, egui::Button::new(i18n::BTN_LAYER_MERGE).small())
+                .clicked()
+            {
+                actions.layer_merge_down = true;
+            }
+        });
+        ui.separator();
+
         // 7. 編集
         section_heading(ui, i18n::SEC_EDIT);
         ui.horizontal(|ui| {
@@ -631,9 +702,10 @@ pub fn draw_mini_preview(
     painter.rect_filled(rect, 4.0, bg_color);
 
     let scale = size / CANVAS_SIZE as f32;
+    let fills = doc.visible_fills();
     let mut mesh = Mesh::default();
     for (cell, cell_mesh) in cells.iter().zip(meshes.iter()) {
-        let Some(hex) = doc.fills.get(&cell.id) else {
+        let Some(hex) = fills.get(&cell.id) else {
             continue;
         };
         let color = if let Some(ov) = override_color {

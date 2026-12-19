@@ -1,5 +1,6 @@
 //! ドキュメント状態、対称座標計算、Undo/Redo 履歴、JSON 保存/読込。
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::path::Path;
@@ -179,7 +180,37 @@ fn default_version() -> u32 {
     1
 }
 
+/// レイヤー数の上限。
+pub const MAX_LAYERS: usize = 3;
+
+fn default_true() -> bool {
+    true
+}
+
+/// レイヤー。編集中（アクティブ）のレイヤーの塗りは [`Document::fills`] 側に置き、
+/// ここの `fills` は空にしておく（既存のツールが `fills` をそのまま編集できるようにするため）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Layer {
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    #[serde(default)]
+    pub fills: Fills,
+}
+
+impl Layer {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            visible: true,
+            fills: Fills::new(),
+        }
+    }
+}
+
 /// ドキュメント JSON スキーマ。
+///
+/// `layers` が空の場合は `fills` だけを持つ単一レイヤーの文書として扱う（旧形式との互換）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Document {
     #[serde(default = "default_app_name")]
@@ -192,8 +223,15 @@ pub struct Document {
     pub background: Background,
     #[serde(default)]
     pub symmetry: Symmetry,
+    /// 編集中のレイヤーの塗り。
     #[serde(default)]
     pub fills: Fills,
+    /// 全レイヤー（下から上の順）。空なら単一レイヤー。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<Layer>,
+    /// 編集中のレイヤー番号。
+    #[serde(default)]
+    pub active_layer: usize,
 }
 
 impl Default for Document {
@@ -205,11 +243,157 @@ impl Default for Document {
             background: Background::Transparent,
             symmetry: Symmetry::None,
             fills: Fills::new(),
+            layers: Vec::new(),
+            active_layer: 0,
         }
     }
 }
 
 impl Document {
+    // ---- レイヤー ----
+
+    /// 単一レイヤーの文書を、明示的なレイヤー 1 枚の形にする。
+    fn ensure_layers(&mut self) {
+        if self.layers.is_empty() {
+            self.layers.push(Layer::new("レイヤー 1"));
+            self.active_layer = 0;
+        }
+        self.active_layer = self.active_layer.min(self.layers.len() - 1);
+    }
+
+    /// レイヤー数（単一レイヤー文書は 1）。
+    pub fn layer_count(&self) -> usize {
+        self.layers.len().max(1)
+    }
+
+    /// 編集中のレイヤーが表示されているか。
+    pub fn active_layer_visible(&self) -> bool {
+        self.layers
+            .get(self.active_layer)
+            .is_none_or(|l| l.visible)
+    }
+
+    /// 表示中の全レイヤーを下から重ねた塗り（上のレイヤーが優先）。単一レイヤーなら複製しない。
+    pub fn visible_fills(&self) -> Cow<'_, Fills> {
+        if self.layers.is_empty() {
+            return Cow::Borrowed(&self.fills);
+        }
+        let mut out = Fills::new();
+        for (i, layer) in self.layers.iter().enumerate() {
+            if !layer.visible {
+                continue;
+            }
+            let src = if i == self.active_layer {
+                &self.fills
+            } else {
+                &layer.fills
+            };
+            out.extend(src.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        Cow::Owned(out)
+    }
+
+    /// 指定レイヤーの塗り（編集中のレイヤーなら `fills`）。
+    pub fn layer_fills(&self, index: usize) -> &Fills {
+        if self.layers.is_empty() || index == self.active_layer {
+            &self.fills
+        } else {
+            &self.layers[index].fills
+        }
+    }
+
+    /// 編集するレイヤーを切り替える。
+    pub fn select_layer(&mut self, index: usize) -> bool {
+        self.ensure_layers();
+        if index >= self.layers.len() || index == self.active_layer {
+            return false;
+        }
+        self.layers[self.active_layer].fills = std::mem::take(&mut self.fills);
+        self.fills = std::mem::take(&mut self.layers[index].fills);
+        self.active_layer = index;
+        true
+    }
+
+    /// 編集中のレイヤーの上に新しいレイヤーを追加して選択する（上限に達していれば false）。
+    pub fn add_layer(&mut self) -> bool {
+        self.ensure_layers();
+        if self.layers.len() >= MAX_LAYERS {
+            return false;
+        }
+        let used: Vec<&str> = self.layers.iter().map(|l| l.name.as_str()).collect();
+        let name = (1..)
+            .map(|n| format!("レイヤー {n}"))
+            .find(|n| !used.contains(&n.as_str()))
+            .unwrap_or_default();
+        self.layers[self.active_layer].fills = std::mem::take(&mut self.fills);
+        let index = self.active_layer + 1;
+        self.layers.insert(index, Layer::new(name));
+        self.active_layer = index;
+        true
+    }
+
+    /// 編集中のレイヤーを削除する（最後の 1 枚は削除できない）。
+    pub fn remove_layer(&mut self) -> bool {
+        if self.layers.len() <= 1 {
+            return false;
+        }
+        self.layers.remove(self.active_layer);
+        self.active_layer = self.active_layer.min(self.layers.len() - 1);
+        self.fills = std::mem::take(&mut self.layers[self.active_layer].fills);
+        true
+    }
+
+    /// 編集中のレイヤーを上（+1）または下（-1）へ移動する。
+    pub fn move_layer(&mut self, delta: isize) -> bool {
+        if self.layers.len() <= 1 {
+            return false;
+        }
+        let target = self.active_layer as isize + delta;
+        if target < 0 || target as usize >= self.layers.len() {
+            return false;
+        }
+        let target = target as usize;
+        self.layers.swap(self.active_layer, target);
+        self.active_layer = target;
+        true
+    }
+
+    /// 編集中のレイヤーを 1 つ下のレイヤーへ統合する（上のレイヤーの色が優先）。
+    pub fn merge_layer_down(&mut self) -> bool {
+        if self.layers.len() <= 1 || self.active_layer == 0 {
+            return false;
+        }
+        let below = self.active_layer - 1;
+        let mut merged = std::mem::take(&mut self.layers[below].fills);
+        merged.extend(std::mem::take(&mut self.fills));
+        self.layers.remove(self.active_layer);
+        self.active_layer = below;
+        self.fills = merged;
+        true
+    }
+
+    /// レイヤーの表示・非表示を切り替える。
+    pub fn set_layer_visible(&mut self, index: usize, visible: bool) -> bool {
+        self.ensure_layers();
+        match self.layers.get_mut(index) {
+            Some(layer) if layer.visible != visible => {
+                layer.visible = visible;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 全レイヤーの塗りを関数で写し替える（密度変更時など）。`base` は同じレイヤー構成の文書。
+    pub fn remap_layers_from(&mut self, base: &Document, from: &[Cell], to: &[Cell]) {
+        self.fills = remap_fills(&base.fills, from, to, false);
+        for (layer, base_layer) in self.layers.iter_mut().zip(base.layers.iter()) {
+            layer.fills = remap_fills(&base_layer.fills, from, to, false);
+        }
+    }
+
+    // ---- 塗り ----
+
     /// 現在のグリッド種別に属する塗りだけを全消去する。
     pub fn clear_current_grid_fills(&mut self) {
         let prefix = format!("{}-", self.grid.grid_type.id_prefix());
@@ -255,6 +439,17 @@ impl Document {
     pub fn from_json_str(json: &str) -> Result<Self, serde_json::Error> {
         let mut doc: Document = serde_json::from_str(json)?;
         doc.grid.density = doc.grid.clamped_density();
+        if doc.layers.is_empty() {
+            doc.active_layer = 0;
+        } else {
+            doc.layers.truncate(MAX_LAYERS);
+            doc.active_layer = doc.active_layer.min(doc.layers.len() - 1);
+            // 編集中のレイヤーの実体は `fills` 側に集める
+            let slot = std::mem::take(&mut doc.layers[doc.active_layer].fills);
+            for (k, v) in slot {
+                doc.fills.entry(k).or_insert(v);
+            }
+        }
         Ok(doc)
     }
 

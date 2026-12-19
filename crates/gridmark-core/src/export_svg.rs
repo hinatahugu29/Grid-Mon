@@ -91,9 +91,10 @@ pub fn render_svg_from_cells_with_options(
     cells: &[Cell],
     options: SvgExportOptions,
 ) -> String {
+    let fills = doc.visible_fills();
     let mut grouped: BTreeMap<&str, Vec<&Cell>> = BTreeMap::new();
     for cell in cells {
-        if let Some(color) = doc.fills.get(&cell.id) {
+        if let Some(color) = fills.get(&cell.id) {
             grouped.entry(color.as_str()).or_default().push(cell);
         }
     }

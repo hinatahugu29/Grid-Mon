@@ -237,9 +237,14 @@ impl GridMarkApp {
         self.cache.ensure_up_to_date(&self.doc.grid);
         if base.grid == self.doc.grid {
             self.doc.fills = base.fills.clone();
+            for (layer, base_layer) in self.doc.layers.iter_mut().zip(base.layers.iter()) {
+                layer.fills = base_layer.fills.clone();
+            }
         } else {
+            // 全レイヤーを新しい密度へ写し替える
             let base_cells = generate_cells(&base.grid);
-            self.doc.fills = remap_fills(&base.fills, &base_cells, &self.cache.cells, false);
+            self.doc
+                .remap_layers_from(&base, &base_cells, &self.cache.cells);
         }
         self.density_session = Some(base);
         self.mark_dirty();
@@ -483,6 +488,18 @@ impl GridMarkApp {
         self.tool = PaintTool::Select;
         self.status_message =
             Some("同じ位置に貼り付けました（ドラッグで移動できます）".to_string());
+    }
+
+    /// レイヤー操作を Undo 可能な形で適用する。
+    fn apply_layer_op(&mut self, op: impl FnOnce(&mut Document) -> bool, message: &str) {
+        let prev = self.doc.clone();
+        if op(&mut self.doc) {
+            self.history.push(prev);
+            self.density_session = None;
+            // 選択範囲は編集中のレイヤーに対する操作なので、切り替え後も位置はそのまま使える
+            self.mark_dirty();
+            self.status_message = Some(message.to_string());
+        }
     }
 
     fn apply_color_variation(&mut self, variation: ColorVariation) {
@@ -1241,6 +1258,35 @@ impl eframe::App for GridMarkApp {
         }
         if panel_actions.select_all {
             self.select_all();
+        }
+        if let Some(i) = panel_actions.layer_select {
+            // 編集対象の切り替えは Undo 履歴に積まない（スナップショットには含まれるので整合は保たれる）
+            if self.doc.select_layer(i) {
+                self.density_session = None;
+                self.mark_dirty();
+            }
+        }
+        if let Some((i, visible)) = panel_actions.layer_visibility {
+            self.apply_layer_op(
+                |d| d.set_layer_visible(i, visible),
+                if visible {
+                    "レイヤーを表示しました"
+                } else {
+                    "レイヤーを非表示にしました"
+                },
+            );
+        }
+        if panel_actions.layer_add {
+            self.apply_layer_op(Document::add_layer, "レイヤーを追加しました");
+        }
+        if panel_actions.layer_remove {
+            self.apply_layer_op(Document::remove_layer, "レイヤーを削除しました");
+        }
+        if let Some(delta) = panel_actions.layer_move {
+            self.apply_layer_op(|d| d.move_layer(delta), "レイヤーの順序を変更しました");
+        }
+        if panel_actions.layer_merge_down {
+            self.apply_layer_op(Document::merge_layer_down, "下のレイヤーに統合しました");
         }
         if panel_actions.open_variations {
             self.show_variations = true;

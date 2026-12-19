@@ -57,9 +57,10 @@ impl ViewBox {
 
 /// 現在のグリッドで塗られているセル全体のバウンディングボックス。
 pub fn filled_bounds(doc: &Document, cells: &[Cell]) -> Option<BoundingBox> {
+    let fills = doc.visible_fills();
     let pts: Vec<Point> = cells
         .iter()
-        .filter(|c| doc.fills.contains_key(&c.id))
+        .filter(|c| fills.contains_key(&c.id))
         .flat_map(|c| c.points.iter().copied())
         .collect();
     BoundingBox::from_points(&pts)

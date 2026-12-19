@@ -63,8 +63,9 @@ pub fn render_png_bytes_with_options(
         pixmap.fill(Color::TRANSPARENT);
     }
 
+    let fills = doc.visible_fills();
     for cell in cells {
-        let Some(hex) = doc.fills.get(&cell.id) else {
+        let Some(hex) = fills.get(&cell.id) else {
             continue;
         };
         let Some([r, g, b, a]) = parse_hex_color(hex) else {

@@ -44,7 +44,7 @@ pub fn show_variations_window(
         .resizable(false)
         .collapsible(false)
         .show(ctx, |ui| {
-            ui.label("現在のグリッドの配色違いを比較できます。「適用」で反映（元に戻す可）。");
+            ui.label("編集中のレイヤーの配色違いを比較できます。「適用」で反映（元に戻す可）。");
             ui.add_space(6.0);
             egui::Grid::new("variation_grid")
                 .spacing([12.0, 10.0])

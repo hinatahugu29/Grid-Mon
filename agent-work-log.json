@@ -297,5 +297,32 @@
       "テスト 6 件追加（計 33 件通過）、clippy 警告なし、リリースビルド・起動確認"
     ],
     "notes": "UI 操作の目視確認は未実施（起動のみ確認。computer-use からローカルビルドの exe を操作できなかった）。レイヤー機能は未実装。"
+  },
+  {
+    "timestamp": "2026-12-20T15:30:00+09:00",
+    "user_request_summary": "見送っていたレイヤー機能を最小構成で進めてほしいという依頼。",
+    "task_summary": "最大 3 枚のレイヤー（追加・削除・順序変更・下に統合・表示切替）を実装し、描画・プレビュー・SVG/PNG/favicon 書き出しを表示レイヤーの合成に対応。",
+    "status": "completed",
+    "files_changed": [
+      "crates/gridmark-core/src/document.rs",
+      "crates/gridmark-core/src/export_common.rs",
+      "crates/gridmark-core/src/export_png.rs",
+      "crates/gridmark-core/src/export_svg.rs",
+      "crates/gridmark-core/tests/document.rs",
+      "crates/gridmark-app/src/app.rs",
+      "crates/gridmark-app/src/canvas.rs",
+      "crates/gridmark-app/src/panel.rs",
+      "crates/gridmark-app/src/i18n.rs",
+      "crates/gridmark-app/src/variations.rs",
+      "README.md",
+      "agent-work-log.json"
+    ],
+    "executed_actions": [
+      "Document に layers / active_layer を追加（編集中レイヤーの実体は fills に置き、既存ツールを無改修で流用）",
+      "visible_fills による合成を描画・プレビュー・書き出しに適用",
+      "密度変更時に全レイヤーを写し替え",
+      "テスト 2 件追加（計 35 件通過）、clippy 警告なし、リリースビルド・起動確認"
+    ],
+    "notes": "UI 操作の目視確認は未実施（起動のみ確認）。グリッド種別切替時の『絵を写す』は編集中のレイヤーのみが対象。"
   }
 ]

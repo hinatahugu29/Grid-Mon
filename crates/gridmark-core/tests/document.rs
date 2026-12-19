@@ -311,3 +311,80 @@ fn history_of_documents_restores_grid_and_symmetry() {
     assert_eq!(restored, before);
     assert_eq!(history.redo(restored).unwrap(), after);
 }
+
+#[test]
+fn layers_composite_visibility_and_ops() {
+    use gridmark_core::document::MAX_LAYERS;
+    let mut doc = Document::default();
+    doc.fills.insert("s-0-0".into(), "#111111".into());
+    assert_eq!(doc.layer_count(), 1);
+    assert!(matches!(doc.visible_fills(), std::borrow::Cow::Borrowed(_)));
+
+    // 上に追加したレイヤーの色が優先される
+    assert!(doc.add_layer());
+    assert_eq!(doc.active_layer, 1);
+    assert!(doc.fills.is_empty());
+    doc.fills.insert("s-0-0".into(), "#222222".into());
+    doc.fills.insert("s-0-1".into(), "#222222".into());
+    let v = doc.visible_fills();
+    assert_eq!(v["s-0-0"], "#222222");
+    assert_eq!(v.len(), 2);
+    drop(v);
+
+    // 上のレイヤーを隠すと下が見える
+    assert!(doc.set_layer_visible(1, false));
+    assert!(!doc.active_layer_visible());
+    assert_eq!(doc.visible_fills()["s-0-0"], "#111111");
+    assert!(doc.set_layer_visible(1, true));
+
+    // 切り替えても内容は保持される
+    assert!(doc.select_layer(0));
+    assert_eq!(doc.fills["s-0-0"], "#111111");
+    assert_eq!(doc.layer_fills(1)["s-0-1"], "#222222");
+
+    // 上限
+    assert!(doc.add_layer());
+    assert_eq!(doc.layer_count(), MAX_LAYERS);
+    assert!(!doc.add_layer());
+
+    // JSON 往復で編集中のレイヤーも含めて復元される
+    let restored = Document::from_json_str(&doc.to_json_pretty().unwrap()).unwrap();
+    assert_eq!(restored, doc);
+
+    // 順序変更と統合
+    assert!(doc.remove_layer()); // 空の新レイヤーを削除 → レイヤー 2 (index 1) が編集中
+    assert_eq!(doc.layer_count(), 2);
+    assert!(doc.move_layer(-1));
+    assert_eq!(doc.active_layer, 0);
+    assert_eq!(doc.visible_fills()["s-0-0"], "#111111"); // 旧レイヤー1 が上になった
+    assert!(doc.select_layer(1));
+    assert!(doc.merge_layer_down());
+    assert_eq!(doc.layer_count(), 1);
+    assert_eq!(doc.fills["s-0-0"], "#111111");
+    assert_eq!(doc.fills["s-0-1"], "#222222");
+}
+
+#[test]
+fn layers_are_exported_and_old_json_still_loads() {
+    let old = r##"{"grid":{"type":"square","density":4},"fills":{"s-0-0":"#ff0000"}}"##;
+    let mut doc = Document::from_json_str(old).unwrap();
+    assert!(doc.layers.is_empty());
+    assert!(!doc.to_json_pretty().unwrap().contains("layers"));
+
+    doc.add_layer();
+    doc.fills.insert("s-3-3".into(), "#00ff00".into());
+    let svg = render_svg(&doc);
+    assert!(svg.contains("#ff0000") && svg.contains("#00ff00"));
+    doc.set_layer_visible(0, false);
+    let svg_hidden = render_svg(&doc);
+    assert!(!svg_hidden.contains("#ff0000"));
+
+    // 密度変更で全レイヤーが写し替えられる
+    let from = generate_cells(&doc.grid);
+    let base = doc.clone();
+    doc.grid.density = 8;
+    let to = generate_cells(&doc.grid);
+    doc.remap_layers_from(&base, &from, &to);
+    assert_eq!(doc.layer_fills(0).len(), 4);
+    assert_eq!(doc.layer_fills(1).len(), 4);
+}
