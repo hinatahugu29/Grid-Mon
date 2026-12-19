@@ -1,9 +1,10 @@
 //! 右側操作パネルの UI 構築。
 
-use eframe::egui::{self, Color32, Stroke, Vec2};
+use eframe::egui::{self, Color32, Mesh, Pos2, Shape, Stroke, Vec2};
+use gridmark_core::CANVAS_SIZE;
 use gridmark_core::document::{Background, Document, Symmetry};
-use gridmark_core::geometry::{format_hex_color, parse_hex_color};
-use gridmark_core::grids::{GridParams, GridType};
+use gridmark_core::geometry::{CellRenderMesh, format_hex_color, parse_hex_color};
+use gridmark_core::grids::{Cell, GridParams, GridType};
 
 use crate::canvas::PaintTool;
 use crate::i18n;
@@ -68,14 +69,19 @@ pub struct PanelActions {
     pub export_png: bool,
 }
 
+pub const PNG_SIZES: [u32; 3] = [512, 1024, 2048];
+
 /// パネル描画に必要な状態参照。
 pub struct PanelState<'a> {
     pub doc: &'a mut Document,
+    pub cells: &'a [Cell],
+    pub meshes: &'a [CellRenderMesh],
     pub active_color_rgb: &'a mut [u8; 3],
     pub palette_preset_idx: &'a mut usize,
     pub tool: &'a mut PaintTool,
     pub show_grid_lines: &'a mut bool,
     pub merge_same_color_svg: &'a mut bool,
+    pub png_size: &'a mut u32,
     pub zoom: f32,
     pub used_colors: &'a [(String, usize)],
     pub can_undo: bool,
@@ -312,6 +318,17 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
         // 8. 書き出し
         section_heading(ui, i18n::SEC_EXPORT);
         ui.checkbox(state.merge_same_color_svg, i18n::LABEL_MERGE_SVG);
+        ui.horizontal(|ui| {
+            ui.small(i18n::LABEL_PNG_SIZE);
+            for &sz in &PNG_SIZES {
+                if ui
+                    .selectable_label(*state.png_size == sz, format!("{sz}px"))
+                    .clicked()
+                {
+                    *state.png_size = sz;
+                }
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             if ui.button(i18n::BTN_EXPORT_SVG).clicked() {
                 actions.export_svg = true;
@@ -322,6 +339,64 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
             if ui.button(i18n::BTN_EXPORT_PNG).clicked() {
                 actions.export_png = true;
             }
+        });
+        ui.separator();
+
+        // 9. リアルタイム小サイズ・モノクロプレビュー
+        section_heading(ui, i18n::SEC_PREVIEW);
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                draw_mini_preview(
+                    ui,
+                    52.0,
+                    state.doc,
+                    state.cells,
+                    state.meshes,
+                    Color32::from_rgb(38, 42, 50),
+                    None,
+                );
+                ui.small("カラー");
+            });
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                draw_mini_preview(
+                    ui,
+                    52.0,
+                    state.doc,
+                    state.cells,
+                    state.meshes,
+                    Color32::WHITE,
+                    Some(Color32::from_rgb(15, 23, 42)),
+                );
+                ui.small("単色(白地)");
+            });
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                draw_mini_preview(
+                    ui,
+                    52.0,
+                    state.doc,
+                    state.cells,
+                    state.meshes,
+                    Color32::from_rgb(15, 23, 42),
+                    Some(Color32::WHITE),
+                );
+                ui.small("単色(黒地)");
+            });
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                ui.add_space(12.0);
+                draw_mini_preview(
+                    ui,
+                    28.0,
+                    state.doc,
+                    state.cells,
+                    state.meshes,
+                    Color32::from_rgb(38, 42, 50),
+                    None,
+                );
+                ui.small("極小");
+            });
         });
         ui.separator();
 
@@ -341,4 +416,57 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
 
 fn section_heading(ui: &mut egui::Ui, title: &str) {
     ui.strong(title);
+}
+
+fn draw_mini_preview(
+    ui: &mut egui::Ui,
+    size: f32,
+    doc: &Document,
+    cells: &[Cell],
+    meshes: &[CellRenderMesh],
+    bg_color: Color32,
+    override_color: Option<Color32>,
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 4.0, bg_color);
+
+    let scale = size / CANVAS_SIZE as f32;
+    let mut mesh = Mesh::default();
+    for (cell, cell_mesh) in cells.iter().zip(meshes.iter()) {
+        let Some(hex) = doc.fills.get(&cell.id) else {
+            continue;
+        };
+        let color = if let Some(ov) = override_color {
+            ov
+        } else if let Some([r, g, b, a]) = parse_hex_color(hex) {
+            Color32::from_rgba_unmultiplied(r, g, b, a)
+        } else {
+            continue;
+        };
+        if cell_mesh.indices.is_empty() {
+            continue;
+        }
+        let base = mesh.vertices.len() as u32;
+        for &v in &cell_mesh.vertices {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: Pos2::new(rect.min.x + v[0] * scale, rect.min.y + v[1] * scale),
+                uv: egui::epaint::WHITE_UV,
+                color,
+            });
+        }
+        for &i in &cell_mesh.indices {
+            mesh.indices.push(base + i);
+        }
+    }
+    if !mesh.is_empty() {
+        painter.add(Shape::mesh(mesh));
+    }
+
+    painter.rect_stroke(
+        rect,
+        4.0,
+        Stroke::new(1.0, Color32::from_gray(75)),
+        egui::StrokeKind::Inside,
+    );
 }

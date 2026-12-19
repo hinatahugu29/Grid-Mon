@@ -31,6 +31,8 @@ pub const SEC_BACKGROUND: &str = "背景";
 pub const SEC_DISPLAY: &str = "表示";
 pub const SEC_EDIT: &str = "編集";
 pub const SEC_EXPORT: &str = "書き出し";
+pub const SEC_PREVIEW: &str = "リアルタイムプレビュー";
+pub const LABEL_PNG_SIZE: &str = "PNG サイズ";
 
 pub const TOOL_BRUSH: &str = "塗る (B)";
 pub const TOOL_ERASER: &str = "消しゴム (E)";

@@ -120,9 +120,11 @@ fn svg_union_merges_adjacent_cells_and_handles_holes() {
 fn png_export_produces_valid_png_signature() {
     let mut doc = Document::default();
     doc.fills.insert("s-0-0".to_string(), "#2dd4bf".to_string());
-    let bytes = render_png_bytes(&doc, DEFAULT_PNG_SIZE).unwrap();
-    assert!(bytes.len() > 64);
-    assert_eq!(&bytes[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+    for size in [512, DEFAULT_PNG_SIZE, 2048] {
+        let bytes = render_png_bytes(&doc, size).unwrap();
+        assert!(bytes.len() > 64);
+        assert_eq!(&bytes[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+    }
 }
 
 #[test]

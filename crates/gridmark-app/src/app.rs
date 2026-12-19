@@ -72,6 +72,7 @@ pub struct GridMarkApp {
     tool: PaintTool,
     show_grid_lines: bool,
     merge_same_color_svg: bool,
+    png_size: u32,
 
     // ストローク中の Undo スナップショットと補間用座標
     stroke_snapshot: Option<Fills>,
@@ -113,6 +114,7 @@ impl GridMarkApp {
             tool: PaintTool::Brush,
             show_grid_lines: true,
             merge_same_color_svg: true,
+            png_size: DEFAULT_PNG_SIZE,
             stroke_snapshot: None,
             stroke_changed: false,
             last_paint_pos: None,
@@ -367,10 +369,11 @@ impl GridMarkApp {
             .set_file_name("logo.png")
             .save_file()
         {
-            match export_png_to_file(&self.doc, &self.cache.cells, DEFAULT_PNG_SIZE, &path) {
+            match export_png_to_file(&self.doc, &self.cache.cells, self.png_size, &path) {
                 Ok(()) => {
                     self.status_message = Some(format!(
-                        "PNG (1024×1024) を書き出しました: {}",
+                        "PNG ({0}×{0}) を書き出しました: {1}",
+                        self.png_size,
                         path.file_name()
                             .and_then(|s| s.to_str())
                             .unwrap_or("logo.png")
@@ -769,11 +772,14 @@ impl eframe::App for GridMarkApp {
             .show(ui, |ui| {
                 let mut panel_state = PanelState {
                     doc: &mut self.doc,
+                    cells: &self.cache.cells,
+                    meshes: &self.cache.meshes,
                     active_color_rgb: &mut self.active_color_rgb,
                     palette_preset_idx: &mut self.palette_preset_idx,
                     tool: &mut self.tool,
                     show_grid_lines: &mut self.show_grid_lines,
                     merge_same_color_svg: &mut self.merge_same_color_svg,
+                    png_size: &mut self.png_size,
                     zoom: self.view.zoom,
                     used_colors: &used_colors,
                     can_undo: self.history.can_undo(),
