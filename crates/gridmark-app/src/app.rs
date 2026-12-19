@@ -52,6 +52,8 @@ struct GridCache {
     meshes: Vec<CellRenderMesh>,
     spatial: SpatialIndex,
     adjacency: Vec<Vec<usize>>,
+    /// 代表的なセルの一辺（ブラシ半径の基準）。
+    cell_size: f64,
 }
 
 impl GridCache {
@@ -61,12 +63,14 @@ impl GridCache {
         let grid_dim = if cells.len() > 1000 { 32 } else { 16 };
         let spatial = SpatialIndex::build(&cells, CANVAS_SIZE, CANVAS_SIZE, grid_dim);
         let adjacency = build_adjacency(&cells);
+        let cell_size = typical_cell_size(&cells);
         Self {
             params: params.clone(),
             cells,
             meshes,
             spatial,
             adjacency,
+            cell_size,
         }
     }
 
@@ -329,6 +333,30 @@ impl GridMarkApp {
             self.apply_density_change(prev, false);
             self.status_message = Some(format!("密度: {next}"));
         }
+    }
+
+    /// 今のツールが消しゴムなら消しゴムの、それ以外ならペンの太さを増減する。
+    fn adjust_brush_size(&mut self, delta: i32) {
+        let eraser = self.tool == PaintTool::Eraser;
+        let current = if eraser {
+            self.settings.eraser_size()
+        } else {
+            self.settings.brush_size()
+        };
+        let next = (current as i32 + delta).clamp(0, u8::MAX as i32) as u8;
+        self.set_tool_size(eraser, next);
+    }
+
+    fn set_tool_size(&mut self, eraser: bool, size: u8) {
+        if self.settings.set_tool_size(eraser, size) {
+            self.settings.save();
+        }
+        let (label, size) = if eraser {
+            ("消しゴム", self.settings.eraser_size())
+        } else {
+            ("ペン", self.settings.brush_size())
+        };
+        self.status_message = Some(format!("{label}の太さ: {size}"));
     }
 
     fn request_action(&mut self, action: PendingAction, ctx: &egui::Context) {
@@ -683,6 +711,7 @@ impl GridMarkApp {
         let mut act_cut = false;
         let mut act_paste = false;
         let mut act_nudge: Option<(f64, f64)> = None;
+        let mut act_brush_size_delta: i32 = 0;
         let selection_active = !self.selection.is_empty();
 
         ctx.input(|i| {
@@ -819,6 +848,12 @@ impl GridMarkApp {
                 if i.key_pressed(egui::Key::CloseBracket) {
                     act_density_delta += 1;
                 }
+                if i.key_pressed(egui::Key::Comma) {
+                    act_brush_size_delta -= 1;
+                }
+                if i.key_pressed(egui::Key::Period) {
+                    act_brush_size_delta += 1;
+                }
 
                 // パレット 1..9, 0
                 let num_keys = [
@@ -895,6 +930,9 @@ impl GridMarkApp {
         }
         if act_density_delta != 0 {
             self.adjust_density(act_density_delta);
+        }
+        if act_brush_size_delta != 0 {
+            self.adjust_brush_size(act_brush_size_delta);
         }
         if act_reset_view {
             self.view.reset();
@@ -1169,6 +1207,8 @@ impl eframe::App for GridMarkApp {
                     show_grid_lines: &mut self.show_grid_lines,
                     export_opts: &mut self.export_opts,
                     recent_colors: &self.settings.recent_colors,
+                    brush_size: self.settings.brush_size(),
+                    eraser_size: self.settings.eraser_size(),
                     selection_len: self.selection.len(),
                     underlay: self.underlay.as_mut(),
                     carry_over_on_grid_switch: &mut self.carry_over_on_grid_switch,
@@ -1256,6 +1296,9 @@ impl eframe::App for GridMarkApp {
         if panel_actions.clear_selection {
             self.selection.clear();
         }
+        if let Some((eraser, size)) = panel_actions.set_tool_size {
+            self.set_tool_size(eraser, size);
+        }
         if panel_actions.select_all {
             self.select_all();
         }
@@ -1322,6 +1365,9 @@ impl eframe::App for GridMarkApp {
                     meshes: &self.cache.meshes,
                     spatial: &self.cache.spatial,
                     adjacency: &self.cache.adjacency,
+                    cell_size: self.cache.cell_size,
+                    brush_size: self.settings.brush_size(),
+                    eraser_size: self.settings.eraser_size(),
                     view: &mut self.view,
                     active_color_hex: &active_hex,
                     tool: self.tool,

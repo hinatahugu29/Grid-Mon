@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use gridmark_core::brush::{MAX_BRUSH_SIZE, MIN_BRUSH_SIZE};
 use serde::{Deserialize, Serialize};
 
 use crate::autosave;
@@ -18,6 +19,12 @@ pub struct AppSettings {
     pub recent_files: Vec<PathBuf>,
     #[serde(default)]
     pub recent_colors: Vec<[u8; 3]>,
+    /// ペンの太さ（0 は未設定として 1 扱い）。
+    #[serde(default)]
+    pub brush_size: u8,
+    /// 消しゴムの太さ（ペンとは別に覚える）。
+    #[serde(default)]
+    pub eraser_size: u8,
 }
 
 impl AppSettings {
@@ -53,6 +60,27 @@ impl AppSettings {
 
     pub fn remove_recent_file(&mut self, path: &Path) {
         self.recent_files.retain(|p| p != path);
+    }
+
+    pub fn brush_size(&self) -> u8 {
+        self.brush_size.clamp(MIN_BRUSH_SIZE, MAX_BRUSH_SIZE)
+    }
+
+    pub fn eraser_size(&self) -> u8 {
+        self.eraser_size.clamp(MIN_BRUSH_SIZE, MAX_BRUSH_SIZE)
+    }
+
+    /// ペン（eraser が false）または消しゴムの太さを設定し、変化があれば true を返す。
+    pub fn set_tool_size(&mut self, eraser: bool, size: u8) -> bool {
+        let size = size.clamp(MIN_BRUSH_SIZE, MAX_BRUSH_SIZE);
+        let slot = if eraser {
+            &mut self.eraser_size
+        } else {
+            &mut self.brush_size
+        };
+        let prev = (*slot).clamp(MIN_BRUSH_SIZE, MAX_BRUSH_SIZE);
+        *slot = size;
+        prev != size
     }
 
     /// 色を最近使った色の先頭へ追加し、変化があれば true を返す。

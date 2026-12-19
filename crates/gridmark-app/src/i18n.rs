@@ -50,7 +50,12 @@ pub const BTN_ROTATE_CCW: &str = "左90° (Shift+T)";
 pub const BTN_DELETE_SELECTION: &str = "削除 (Del)";
 pub const BTN_SELECT_ALL: &str = "全選択 (Ctrl+A)";
 pub const BTN_CLEAR_SELECTION: &str = "解除 (Esc)";
-pub const HINT_SELECTION: &str = "選択内をドラッグで移動・Ctrl+ドラッグで複製・矢印キーで1セル移動";
+pub const HINT_SELECTION: &str =
+    "選択内をドラッグで移動・Ctrl+ドラッグで複製・矢印キーで1セル移動・Ctrl+クリックで同じ色のつながりを選択";
+pub const LABEL_BRUSH_SIZE: &str = "ペンの太さ";
+pub const LABEL_ERASER_SIZE: &str = "消しゴムの太さ";
+pub const HINT_TOOL_SIZE: &str = ", / . キーでも変更";
+pub const HINT_ERASER_REGION: &str = "Ctrl+クリックで同じ色のつながりをまとめて消去";
 pub const LABEL_HARMONY: &str = "調和する色（補色・類似色・トライアド・明暗）";
 pub const LABEL_RECENT_COLORS: &str = "最近使った色";
 pub const LABEL_CORNER: &str = "角丸";
@@ -109,8 +114,10 @@ pub const SHORTCUT_ROWS: &[(&str, &str)] = &[
     ("中ダブルクリック / R / Ctrl+0", "ズーム・位置をリセット"),
     ("+ / -", "段階ズームイン / アウト"),
     ("B / E / F", "塗る / 消しゴム / バケツ塗り"),
+    (", / .", "ペン・消しゴムの太さを -1 / +1（消しゴム使用中は消しゴムの太さ）"),
+    ("消しゴム + Ctrl+左クリック", "同じ色のつながりをまとめて消す"),
     ("L / U / O", "直線 / 矩形 / 楕円（ドラッグで範囲、右ドラッグで消去）"),
-    ("M", "範囲選択（選択内ドラッグで移動、Ctrl+ドラッグで複製、右クリックで解除）"),
+    ("M", "範囲選択（選択内ドラッグで移動、Ctrl+ドラッグで複製、Ctrl+クリックで同じ色のつながりを選択、右クリックで解除）"),
     ("H / V / T / Shift+T", "選択範囲を左右反転 / 上下反転 / 右90° / 左90°"),
     ("Del / Esc / 矢印", "選択範囲を削除 / 選択解除 / 1セル移動"),
     ("Ctrl+A / Ctrl+C / Ctrl+X / Ctrl+V", "全選択 / コピー / 切り取り / 同じ位置に貼り付け"),

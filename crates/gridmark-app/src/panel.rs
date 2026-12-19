@@ -2,6 +2,7 @@
 
 use eframe::egui::{self, Color32, Mesh, Pos2, Shape, Stroke, Vec2};
 use gridmark_core::CANVAS_SIZE;
+use gridmark_core::brush::{MAX_BRUSH_SIZE, MIN_BRUSH_SIZE};
 use gridmark_core::document::{Background, Document, MAX_LAYERS, Symmetry};
 use gridmark_core::export_common::{ExportOptions, MAX_CORNER, MAX_GAP, MAX_PADDING};
 use gridmark_core::geometry::{CellRenderMesh, format_hex_color, parse_hex_color};
@@ -86,6 +87,8 @@ pub const PALETTE_PRESETS: [PalettePreset; 5] = [
 /// パネル上のユーザー操作で発生したアクション。
 #[derive(Debug, Default)]
 pub struct PanelActions {
+    /// ペン（false）または消しゴム（true）の太さの変更。
+    pub set_tool_size: Option<(bool, u8)>,
     pub grid_changed: bool,
     /// 密度スライダーをドラッグ中か（ドラッグ中の連続変更を 1 回の Undo にまとめる）。
     pub density_dragging: bool,
@@ -124,6 +127,8 @@ pub struct PanelState<'a> {
     pub active_color_rgb: &'a mut [u8; 3],
     pub palette_preset_idx: &'a mut usize,
     pub tool: &'a mut PaintTool,
+    pub brush_size: u8,
+    pub eraser_size: u8,
     pub show_grid_lines: &'a mut bool,
     pub export_opts: &'a mut ExportOptions,
     pub recent_colors: &'a [[u8; 3]],
@@ -218,6 +223,28 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
                 }
             }
         });
+
+        // ペン・消しゴムの太さ（それぞれ別に覚える）
+        if matches!(*state.tool, PaintTool::Brush | PaintTool::Eraser) {
+            let eraser = *state.tool == PaintTool::Eraser;
+            let (label, current) = if eraser {
+                (i18n::LABEL_ERASER_SIZE, state.eraser_size)
+            } else {
+                (i18n::LABEL_BRUSH_SIZE, state.brush_size)
+            };
+            let mut size = current;
+            ui.horizontal(|ui| {
+                ui.small(label);
+                ui.add(egui::Slider::new(&mut size, MIN_BRUSH_SIZE..=MAX_BRUSH_SIZE))
+                    .on_hover_text(i18n::HINT_TOOL_SIZE);
+            });
+            if size != current {
+                actions.set_tool_size = Some((eraser, size));
+            }
+            if eraser {
+                ui.small(i18n::HINT_ERASER_REGION);
+            }
+        }
 
         // 選択範囲の操作（選択ツール使用中または選択があるとき）
         if *state.tool == PaintTool::Select || state.selection_len > 0 {

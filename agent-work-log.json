@@ -324,5 +324,30 @@
       "テスト 2 件追加（計 35 件通過）、clippy 警告なし、リリースビルド・起動確認"
     ],
     "notes": "UI 操作の目視確認は未実施（起動のみ確認）。グリッド種別切替時の『絵を写す』は編集中のレイヤーのみが対象。"
+  },
+  {
+    "timestamp": "2026-12-20T17:00:00+09:00",
+    "user_request_summary": "機能提案のうち、ペン・消しゴムの太さと、同じ色のつながりの消去・選択を実装してほしいという依頼。",
+    "task_summary": "ペン・消しゴムの太さ（1〜5、別々に記憶・設定ファイルに保存）と、消しゴム／範囲選択の Ctrl+クリックによる同色連結領域の消去・選択を実装。",
+    "status": "completed",
+    "files_changed": [
+      "crates/gridmark-core/src/brush.rs",
+      "crates/gridmark-core/src/lib.rs",
+      "crates/gridmark-core/tests/brush.rs",
+      "crates/gridmark-app/src/app.rs",
+      "crates/gridmark-app/src/canvas.rs",
+      "crates/gridmark-app/src/panel.rs",
+      "crates/gridmark-app/src/settings.rs",
+      "crates/gridmark-app/src/i18n.rs",
+      "README.md",
+      "agent-work-log.json"
+    ],
+    "executed_actions": [
+      "brush_cells（隣接セルをたどり重心が半径内のセルを集める）と connected_region を core に追加",
+      "塗り・消去・ホバープレビューに太さを適用し、範囲の円を表示",
+      "[ ] は密度変更に使用済みのため、太さ変更は , / . キーに割り当て",
+      "テスト 3 件追加（計 38 件通過）、clippy 警告なし"
+    ],
+    "notes": "UI 操作の目視確認は未実施。Shift+クリックは既存のスポイトと衝突するため、つながりの操作は Ctrl+クリックにした。"
   }
 ]

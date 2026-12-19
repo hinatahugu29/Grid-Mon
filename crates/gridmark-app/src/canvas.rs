@@ -3,6 +3,7 @@
 use eframe::egui::{
     self, Color32, CursorIcon, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Vec2,
 };
+use gridmark_core::brush::{brush_cells, brush_radius, connected_region};
 use gridmark_core::document::{Background, Document, Fills, Symmetry, flood_fill, symmetry_points};
 use gridmark_core::geometry::{CellRenderMesh, Point, SpatialIndex, parse_hex_color};
 use gridmark_core::grids::Cell;
@@ -110,6 +111,12 @@ pub struct CanvasState<'a> {
     pub meshes: &'a [CellRenderMesh],
     pub spatial: &'a SpatialIndex,
     pub adjacency: &'a [Vec<usize>],
+    /// 代表的なセルの一辺（ブラシ半径の基準）。
+    pub cell_size: f64,
+    /// ペンの太さ（1 = 1 マス）。
+    pub brush_size: u8,
+    /// 消しゴムの太さ。右クリック・Alt+左での消去にも使う。
+    pub eraser_size: u8,
     pub view: &'a mut CanvasView,
     pub active_color_hex: &'a str,
     pub tool: PaintTool,
@@ -210,6 +217,11 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
     let shift_held = ui.input(|i| i.modifiers.shift);
     let eyedropper_held = shift_held || ui.input(|i| i.key_down(egui::Key::I));
     let alt_held = ui.input(|i| i.modifiers.alt);
+    let command_held = ui.input(|i| i.modifiers.command);
+    // 消しゴム＋Ctrl：クリックで同じ色のつながりをまとめて消す
+    // （ドラッグで消している途中に Ctrl を押した場合は、そのストロークを先に終える）
+    let eraser_region_mode =
+        state.tool == PaintTool::Eraser && command_held && state.stroke_snapshot.is_none();
     let pointer_pos = ui.input(|i| i.pointer.interact_pos());
 
     if response.hovered() && eyedropper_held && !is_panning {
@@ -273,7 +285,6 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
         if response.clicked_by(PointerButton::Secondary) {
             state.selection.clear();
         }
-        let command_held = ui.input(|i| i.modifiers.command);
         let is_dragging = !is_panning && (response.hovered() || response.dragged()) && primary_down;
         if is_dragging && let Some(pos) = pointer_pos {
             let pt = to_canvas(pos);
@@ -324,6 +335,40 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
                 }
             }
             result.stroke_ended = true;
+        }
+        // Ctrl+クリック：同じ色のつながり（未塗りなら未塗りのつながり）を選択する
+        if !is_panning
+            && command_held
+            && response.clicked_by(PointerButton::Primary)
+            && let Some(pos) = pointer_pos
+            && let Some(idx) = state.spatial.hit_test(to_canvas(pos), state.cells)
+        {
+            *state.selection =
+                connected_region(state.cells, state.adjacency, &state.doc.fills, idx);
+            state.selection.sort_unstable();
+        }
+    } else if eraser_region_mode {
+        // 4-E. 消しゴム＋Ctrl+クリックで、同じ色のつながりを一括消去（対称モードにも従う）
+        if !is_panning
+            && response.clicked_by(PointerButton::Primary)
+            && let Some(pos) = pointer_pos
+        {
+            let snapshot = state.doc.fills.clone();
+            let mut any_changed = false;
+            for sp in symmetry_points(to_canvas(pos), state.doc.symmetry) {
+                if let Some(idx) = state.spatial.hit_test(sp, state.cells)
+                    && state.doc.fills.contains_key(&state.cells[idx].id)
+                    && flood_fill(state.cells, state.adjacency, &mut state.doc.fills, idx, None)
+                {
+                    any_changed = true;
+                }
+            }
+            if any_changed {
+                *state.stroke_snapshot = Some(snapshot);
+                *state.stroke_changed = true;
+                result.modified = true;
+                result.stroke_ended = true;
+            }
         }
     } else if let Some(kind) = state.tool.shape_kind() {
         // 4-C. 図形ツール（ドラッグで範囲を決め、離した時点で一括確定）
@@ -395,10 +440,22 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
                 let sample_points = interpolate_points(*state.last_paint_pos, curr_pt);
                 *state.last_paint_pos = Some(curr_pt);
 
+                let size = if erase {
+                    state.eraser_size
+                } else {
+                    state.brush_size
+                };
                 for sample in sample_points {
                     let sym_pts = symmetry_points(sample, state.doc.symmetry);
                     for sp in sym_pts {
-                        if let Some(idx) = state.spatial.hit_test(sp, state.cells) {
+                        for idx in brush_cells(
+                            sp,
+                            size,
+                            state.cell_size,
+                            state.cells,
+                            state.spatial,
+                            state.adjacency,
+                        ) {
                             let cell_id = &state.cells[idx].id;
                             if erase {
                                 if state.doc.fills.remove(cell_id).is_some() {
@@ -497,17 +554,44 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
                     to_screen,
                 );
             }
+        } else if eraser_region_mode {
+            // 消える予定のつながりを示す
+            let erase_color = Color32::from_rgba_unmultiplied(239, 68, 68, 110);
+            for sp in symmetry_points(pt, state.doc.symmetry) {
+                if let Some(idx) = state.spatial.hit_test(sp, state.cells)
+                    && state.doc.fills.contains_key(&state.cells[idx].id)
+                {
+                    for i in connected_region(state.cells, state.adjacency, &state.doc.fills, idx) {
+                        append_cell_mesh(&mut hover_mesh, &state.meshes[i], erase_color, to_screen);
+                    }
+                }
+            }
         } else {
             let sym_pts = symmetry_points(pt, state.doc.symmetry);
-            let preview_color = if state.tool == PaintTool::Eraser || alt_held {
+            let erase_preview = state.tool == PaintTool::Eraser || alt_held;
+            let preview_color = if erase_preview {
                 Color32::from_rgba_unmultiplied(239, 68, 68, 70)
             } else if let Some([r, g, b, _]) = parse_hex_color(state.active_color_hex) {
                 Color32::from_rgba_unmultiplied(r, g, b, 90)
             } else {
                 Color32::from_rgba_unmultiplied(255, 255, 255, 60)
             };
+            // ペン・消しゴムは太さぶんの範囲、バケツ・図形はカーソル下の 1 マスを示す
+            let size = match state.tool {
+                PaintTool::Brush | PaintTool::Eraser if erase_preview => state.eraser_size,
+                PaintTool::Brush => state.brush_size,
+                _ => 1,
+            };
+            let radius = brush_radius(size, state.cell_size) as f32 * scale;
             for sp in sym_pts {
-                if let Some(idx) = state.spatial.hit_test(sp, state.cells) {
+                for idx in brush_cells(
+                    sp,
+                    size,
+                    state.cell_size,
+                    state.cells,
+                    state.spatial,
+                    state.adjacency,
+                ) {
                     append_cell_mesh(
                         &mut hover_mesh,
                         &state.meshes[idx],
@@ -515,11 +599,39 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
                         to_screen,
                     );
                 }
+                if radius > 0.0 {
+                    canvas_painter.circle_stroke(
+                        to_screen([sp[0] as f32, sp[1] as f32]),
+                        radius,
+                        Stroke::new(1.0, Color32::from_white_alpha(160)),
+                    );
+                }
             }
         }
         if !hover_mesh.is_empty() {
             canvas_painter.add(Shape::mesh(hover_mesh));
         }
+    }
+
+    // 5-3a. 選択ツール＋Ctrl：選択されるつながりを示す
+    if response.hovered()
+        && state.tool == PaintTool::Select
+        && command_held
+        && !is_panning
+        && !primary_down
+        && let Some(hover_pos) = response.hover_pos()
+        && let Some(idx) = state.spatial.hit_test(to_canvas(hover_pos), state.cells)
+    {
+        let mut mesh = Mesh::default();
+        for i in connected_region(state.cells, state.adjacency, &state.doc.fills, idx) {
+            append_cell_mesh(
+                &mut mesh,
+                &state.meshes[i],
+                SELECTION_ACCENT.gamma_multiply(0.35),
+                to_screen,
+            );
+        }
+        canvas_painter.add(Shape::mesh(mesh));
     }
 
     // 5-3b. 図形ツールのドラッグ中プレビュー（対象セル＋図形の輪郭）
