@@ -28,13 +28,15 @@ fn symmetry_horizontal_hits_mirrored_cell() {
 
 #[test]
 fn document_json_roundtrip_and_broken_json_safety() {
-    let mut doc = Document::default();
-    doc.grid = GridParams {
-        grid_type: GridType::Hex,
-        density: 10,
+    let mut doc = Document {
+        grid: GridParams {
+            grid_type: GridType::Hex,
+            density: 10,
+        },
+        background: Background::Black,
+        symmetry: Symmetry::Both,
+        ..Default::default()
     };
-    doc.background = Background::Black;
-    doc.symmetry = Symmetry::Both;
     doc.fills.insert("h-0-0".to_string(), "#2dd4bf".to_string());
 
     let json = doc.to_json_pretty().unwrap();
@@ -54,12 +56,14 @@ fn document_json_roundtrip_and_broken_json_safety() {
 
 #[test]
 fn svg_export_contains_only_filled_polygons_and_no_grid_lines() {
-    let mut doc = Document::default();
-    doc.grid = GridParams {
-        grid_type: GridType::Square,
-        density: 4,
+    let mut doc = Document {
+        grid: GridParams {
+            grid_type: GridType::Square,
+            density: 4,
+        },
+        background: Background::Transparent,
+        ..Default::default()
     };
-    doc.background = Background::Transparent;
     doc.fills.insert("s-0-0".to_string(), "#2dd4bf".to_string());
     doc.fills.insert("s-0-1".to_string(), "#2dd4bf".to_string());
     doc.fills.insert("s-1-1".to_string(), "#f59e0b".to_string());
@@ -79,10 +83,12 @@ fn svg_export_contains_only_filled_polygons_and_no_grid_lines() {
 
 #[test]
 fn svg_union_merges_adjacent_cells_and_handles_holes() {
-    let mut doc = Document::default();
-    doc.grid = GridParams {
-        grid_type: GridType::Square,
-        density: 4,
+    let mut doc = Document {
+        grid: GridParams {
+            grid_type: GridType::Square,
+            density: 4,
+        },
+        ..Default::default()
     };
     // 3x3 のリング状（中央 1-1 を抜いたドーナツ形状）を同色で塗る
     for r in 0..3 {
@@ -148,10 +154,12 @@ fn history_undo_redo_works() {
 
 #[test]
 fn flood_fill_and_color_replace_work() {
-    let mut doc = Document::default();
-    doc.grid = GridParams {
-        grid_type: GridType::Square,
-        density: 5,
+    let mut doc = Document {
+        grid: GridParams {
+            grid_type: GridType::Square,
+            density: 5,
+        },
+        ..Default::default()
     };
     let cells = generate_cells(&doc.grid);
     let adj = build_adjacency(&cells);

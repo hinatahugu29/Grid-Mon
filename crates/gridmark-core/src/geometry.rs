@@ -475,12 +475,10 @@ impl SpatialIndex {
             .floor()
             .clamp(0.0, (self.rows - 1) as f64) as usize;
 
-        for &idx in &self.buckets[r * self.cols + c] {
-            if point_in_polygon(pt, &cells[idx].points) {
-                return Some(idx);
-            }
-        }
-        None
+        self.buckets[r * self.cols + c]
+            .iter()
+            .find(|&&idx| point_in_polygon(pt, &cells[idx].points))
+            .copied()
     }
 }
 
