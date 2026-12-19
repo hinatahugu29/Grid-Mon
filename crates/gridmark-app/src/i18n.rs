@@ -14,6 +14,7 @@ pub const MENU_SAVE_AS: &str = "名前を付けて保存... (Ctrl+Shift+S)";
 pub const MENU_EXPORT_SVG: &str = "SVG 書き出し... (Ctrl+E)";
 pub const MENU_COPY_SVG: &str = "SVG をクリップボードへコピー (Ctrl+Shift+C)";
 pub const MENU_EXPORT_PNG: &str = "PNG 書き出し...";
+pub const MENU_EXPORT_FAVICON: &str = "favicon セット書き出し...";
 
 pub const MENU_EDIT: &str = "編集";
 pub const MENU_UNDO: &str = "元に戻す (Ctrl+Z)";
@@ -37,6 +38,9 @@ pub const LABEL_PNG_SIZE: &str = "PNG サイズ";
 pub const TOOL_BRUSH: &str = "塗る (B)";
 pub const TOOL_ERASER: &str = "消しゴム (E)";
 pub const TOOL_BUCKET: &str = "バケツ (F)";
+pub const TOOL_LINE: &str = "直線 (L)";
+pub const TOOL_RECT: &str = "矩形 (U)";
+pub const TOOL_ELLIPSE: &str = "楕円 (O)";
 pub const LABEL_PALETTE_PRESET: &str = "パレット";
 pub const LABEL_USED_COLORS: &str = "使用中の色（クリックで選択・右で一括置換）";
 pub const LABEL_CUSTOM_COLOR: &str = "自由色";
@@ -50,6 +54,10 @@ pub const BTN_EXPORT_SVG: &str = "SVG 書き出し";
 pub const BTN_COPY_SVG: &str = "SVG コピー";
 pub const LABEL_MERGE_SVG: &str = "同色セルを結合して SVG 出力";
 pub const BTN_EXPORT_PNG: &str = "PNG 書き出し";
+pub const BTN_EXPORT_FAVICON: &str = "favicon セット書き出し...";
+pub const LABEL_TRIM: &str = "塗った範囲に合わせて余白を詰める";
+pub const LABEL_PADDING: &str = "余白";
+pub const LABEL_GAP: &str = "セル間の隙間";
 
 pub const DIALOG_UNSAVED_TITLE: &str = "未保存の変更があります";
 pub const DIALOG_UNSAVED_BODY: &str = "変更を保存せずに続行しますか？";
@@ -64,7 +72,7 @@ pub const HINT_CONTROLS: &str =
     "ホイール: ズーム / 中ドラッグ・Space: 移動 / Shift+左: スポイト / F1: 一覧";
 
 pub const SHORTCUT_ROWS: &[(&str, &str)] = &[
-    ("左クリック / ドラッグ", "セルを塗る（消しゴム時は消す）"),
+    ("左クリック / ドラッグ", "セルを塗る（消しゴム時は消す・図形ツール時は範囲指定）"),
     ("右ドラッグ / Alt + 左", "セルを消す"),
     ("Shift + 左 / I + 左", "スポイト（セルの色を拾う）"),
     ("マウスホイール", "カーソル位置を中心にズーム"),
@@ -72,6 +80,7 @@ pub const SHORTCUT_ROWS: &[(&str, &str)] = &[
     ("中ダブルクリック / R / Ctrl+0", "ズーム・位置をリセット"),
     ("+ / -", "段階ズームイン / アウト"),
     ("B / E / F", "塗る / 消しゴム / バケツ塗り"),
+    ("L / U / O", "直線 / 矩形 / 楕円（ドラッグで範囲、右ドラッグで消去）"),
     ("1〜9, 0", "パレットの 1〜10 番の色を選択"),
     ("G", "グリッド線の表示／非表示"),
     ("S", "対称モードを順に切替"),

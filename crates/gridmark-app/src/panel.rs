@@ -3,6 +3,7 @@
 use eframe::egui::{self, Color32, Mesh, Pos2, Shape, Stroke, Vec2};
 use gridmark_core::CANVAS_SIZE;
 use gridmark_core::document::{Background, Document, Symmetry};
+use gridmark_core::export_common::{ExportOptions, MAX_GAP, MAX_PADDING};
 use gridmark_core::geometry::{CellRenderMesh, format_hex_color, parse_hex_color};
 use gridmark_core::grids::{Cell, GridParams, GridType};
 
@@ -69,6 +70,7 @@ pub struct PanelActions {
     pub export_svg: bool,
     pub copy_svg: bool,
     pub export_png: bool,
+    pub export_favicon: bool,
 }
 
 pub const PNG_SIZES: [u32; 3] = [512, 1024, 2048];
@@ -82,7 +84,7 @@ pub struct PanelState<'a> {
     pub palette_preset_idx: &'a mut usize,
     pub tool: &'a mut PaintTool,
     pub show_grid_lines: &'a mut bool,
-    pub merge_same_color_svg: &'a mut bool,
+    pub export_opts: &'a mut ExportOptions,
     pub carry_over_on_grid_switch: &'a mut bool,
     pub png_size: &'a mut u32,
     pub zoom: f32,
@@ -158,6 +160,17 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
                 .clicked()
             {
                 *state.tool = PaintTool::Bucket;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (tool, label) in [
+                (PaintTool::Line, i18n::TOOL_LINE),
+                (PaintTool::Rect, i18n::TOOL_RECT),
+                (PaintTool::Ellipse, i18n::TOOL_ELLIPSE),
+            ] {
+                if ui.selectable_label(*state.tool == tool, label).clicked() {
+                    *state.tool = tool;
+                }
             }
         });
 
@@ -323,7 +336,32 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
 
         // 8. 書き出し
         section_heading(ui, i18n::SEC_EXPORT);
-        ui.checkbox(state.merge_same_color_svg, i18n::LABEL_MERGE_SVG);
+        ui.checkbox(&mut state.export_opts.merge_same_color, i18n::LABEL_MERGE_SVG);
+        ui.checkbox(&mut state.export_opts.trim, i18n::LABEL_TRIM);
+        ui.add_enabled_ui(state.export_opts.trim, |ui| {
+            let mut pct = (state.export_opts.padding * 100.0).round() as u32;
+            if ui
+                .add(
+                    egui::Slider::new(&mut pct, 0..=(MAX_PADDING * 100.0) as u32)
+                        .suffix("%")
+                        .text(i18n::LABEL_PADDING),
+                )
+                .changed()
+            {
+                state.export_opts.padding = pct as f64 / 100.0;
+            }
+        });
+        let mut gap_pct = (state.export_opts.gap * 100.0).round() as u32;
+        if ui
+            .add(
+                egui::Slider::new(&mut gap_pct, 0..=(MAX_GAP * 100.0) as u32)
+                    .suffix("%")
+                    .text(i18n::LABEL_GAP),
+            )
+            .changed()
+        {
+            state.export_opts.gap = gap_pct as f64 / 100.0;
+        }
         ui.horizontal(|ui| {
             ui.small(i18n::LABEL_PNG_SIZE);
             for &sz in &PNG_SIZES {
@@ -344,6 +382,9 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
             }
             if ui.button(i18n::BTN_EXPORT_PNG).clicked() {
                 actions.export_png = true;
+            }
+            if ui.button(i18n::BTN_EXPORT_FAVICON).clicked() {
+                actions.export_favicon = true;
             }
         });
         ui.separator();

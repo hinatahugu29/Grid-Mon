@@ -9,7 +9,10 @@ use gridmark_core::document::Fills;
 use gridmark_core::document::{
     Background, Document, History, Symmetry, remap_fills, sample_document,
 };
-use gridmark_core::export_png::{DEFAULT_PNG_SIZE, export_png_to_file};
+use gridmark_core::export_common::ExportOptions;
+use gridmark_core::export_png::{
+    DEFAULT_PNG_SIZE, export_favicon_set, export_png_to_file_with_options,
+};
 use gridmark_core::export_svg::{
     SvgExportOptions, export_svg_to_file_with_options, render_svg_from_cells_with_options,
 };
@@ -78,13 +81,14 @@ pub struct GridMarkApp {
     palette_preset_idx: usize,
     tool: PaintTool,
     show_grid_lines: bool,
-    merge_same_color_svg: bool,
+    export_opts: ExportOptions,
     png_size: u32,
 
     // ストローク中の Undo スナップショットと補間用座標
     stroke_snapshot: Option<Fills>,
     stroke_changed: bool,
     last_paint_pos: Option<Point>,
+    shape_start: Option<(Point, bool)>,
 
     // ファイル・未保存・自動保存管理
     current_path: Option<PathBuf>,
@@ -128,11 +132,12 @@ impl GridMarkApp {
             palette_preset_idx: 0,
             tool: PaintTool::Brush,
             show_grid_lines: true,
-            merge_same_color_svg: true,
+            export_opts: ExportOptions::default(),
             png_size: DEFAULT_PNG_SIZE,
             stroke_snapshot: None,
             stroke_changed: false,
             last_paint_pos: None,
+            shape_start: None,
             current_path: None,
             dirty: false,
             autosave_pending: false,
@@ -401,9 +406,7 @@ impl GridMarkApp {
             .set_file_name("logo.svg")
             .save_file()
         {
-            let opts = SvgExportOptions {
-                merge_same_color: self.merge_same_color_svg,
-            };
+            let opts: SvgExportOptions = self.export_opts;
             match export_svg_to_file_with_options(&self.doc, &self.cache.cells, opts, &path) {
                 Ok(()) => {
                     self.status_message = Some(format!(
@@ -421,9 +424,7 @@ impl GridMarkApp {
     }
 
     fn copy_svg_to_clipboard(&mut self, ctx: &egui::Context) {
-        let opts = SvgExportOptions {
-            merge_same_color: self.merge_same_color_svg,
-        };
+        let opts: SvgExportOptions = self.export_opts;
         let svg = render_svg_from_cells_with_options(&self.doc, &self.cache.cells, opts);
         ctx.copy_text(svg);
         self.status_message = Some("SVG をクリップボードへコピーしました".to_string());
@@ -435,7 +436,13 @@ impl GridMarkApp {
             .set_file_name("logo.png")
             .save_file()
         {
-            match export_png_to_file(&self.doc, &self.cache.cells, self.png_size, &path) {
+            match export_png_to_file_with_options(
+                &self.doc,
+                &self.cache.cells,
+                self.png_size,
+                &self.export_opts,
+                &path,
+            ) {
                 Ok(()) => {
                     self.status_message = Some(format!(
                         "PNG ({0}×{0}) を書き出しました: {1}",
@@ -448,6 +455,26 @@ impl GridMarkApp {
                 Err(err) => {
                     self.status_message = Some(format!("PNG 書き出しエラー: {err}"));
                 }
+            }
+        }
+    }
+
+    fn export_favicon(&mut self) {
+        let Some(dir) = rfd::FileDialog::new()
+            .set_title("favicon セットの書き出し先フォルダ")
+            .pick_folder()
+        else {
+            return;
+        };
+        match export_favicon_set(&self.doc, &self.cache.cells, &self.export_opts, &dir) {
+            Ok(files) => {
+                self.status_message = Some(format!(
+                    "favicon セット（{} ファイル）を書き出しました",
+                    files.len()
+                ));
+            }
+            Err(err) => {
+                self.status_message = Some(format!("favicon 書き出しエラー: {err}"));
             }
         }
     }
@@ -474,6 +501,7 @@ impl GridMarkApp {
         let mut act_brush = false;
         let mut act_toggle_eraser = false;
         let mut act_bucket = false;
+        let mut act_shape_tool: Option<PaintTool> = None;
         let mut act_toggle_grid = false;
         let mut act_cycle_sym = false;
         let mut act_cycle_bg = false;
@@ -542,6 +570,15 @@ impl GridMarkApp {
                 }
                 if i.key_pressed(egui::Key::F) {
                     act_bucket = true;
+                }
+                if i.key_pressed(egui::Key::L) {
+                    act_shape_tool = Some(PaintTool::Line);
+                }
+                if i.key_pressed(egui::Key::U) {
+                    act_shape_tool = Some(PaintTool::Rect);
+                }
+                if i.key_pressed(egui::Key::O) {
+                    act_shape_tool = Some(PaintTool::Ellipse);
                 }
                 if i.key_pressed(egui::Key::G) {
                     act_toggle_grid = true;
@@ -622,6 +659,9 @@ impl GridMarkApp {
         }
         if act_bucket {
             self.tool = PaintTool::Bucket;
+        }
+        if let Some(tool) = act_shape_tool {
+            self.tool = tool;
         }
         if act_toggle_grid {
             self.show_grid_lines = !self.show_grid_lines;
@@ -789,6 +829,10 @@ impl eframe::App for GridMarkApp {
                         ui.close();
                         self.export_png();
                     }
+                    if ui.button(i18n::MENU_EXPORT_FAVICON).clicked() {
+                        ui.close();
+                        self.export_favicon();
+                    }
                 });
 
                 ui.menu_button(i18n::MENU_EDIT, |ui| {
@@ -851,7 +895,7 @@ impl eframe::App for GridMarkApp {
                     palette_preset_idx: &mut self.palette_preset_idx,
                     tool: &mut self.tool,
                     show_grid_lines: &mut self.show_grid_lines,
-                    merge_same_color_svg: &mut self.merge_same_color_svg,
+                    export_opts: &mut self.export_opts,
                     carry_over_on_grid_switch: &mut self.carry_over_on_grid_switch,
                     png_size: &mut self.png_size,
                     zoom: self.view.zoom,
@@ -925,6 +969,13 @@ impl eframe::App for GridMarkApp {
         if panel_actions.export_png {
             self.export_png();
         }
+        if panel_actions.export_favicon {
+            self.export_favicon();
+        }
+        // 図形ツール以外へ切り替えたら、途中の図形ドラッグは破棄する
+        if self.tool.shape_kind().is_none() && self.shape_start.take().is_some() {
+            self.last_paint_pos = None;
+        }
 
         // 左側メインキャンバス
         let active_hex = format_hex_color(self.active_color_rgb);
@@ -944,6 +995,7 @@ impl eframe::App for GridMarkApp {
                     stroke_snapshot: &mut self.stroke_snapshot,
                     stroke_changed: &mut self.stroke_changed,
                     last_paint_pos: &mut self.last_paint_pos,
+                    shape_start: &mut self.shape_start,
                 };
                 show_canvas(ui, &mut canvas_state)
             })

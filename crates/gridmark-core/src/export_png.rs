@@ -1,36 +1,63 @@
-//! tiny-skia による直接ラスタライズ PNG 書き出し。
+//! tiny-skia による直接ラスタライズ PNG 書き出しと、favicon 用 ICO / 複数サイズ PNG の生成。
 
 use std::fs;
 use std::path::Path;
 
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
 
-use crate::CANVAS_SIZE;
 use crate::document::{Background, Document};
+use crate::export_common::{ExportOptions, cell_shape, export_view_box};
 use crate::geometry::parse_hex_color;
 use crate::grids::{Cell, generate_cells};
 
 /// デフォルトの PNG 書き出しサイズ（1024 x 1024）。
 pub const DEFAULT_PNG_SIZE: u32 = 1024;
 
-/// ドキュメントとセル配列から PNG バイト列を生成する。
-pub fn render_png_bytes_from_cells(
+/// favicon.ico に収めるサイズ。
+pub const ICO_SIZES: [u32; 4] = [16, 32, 48, 256];
+
+/// favicon セットとして書き出す PNG のサイズとファイル名。
+pub const FAVICON_PNGS: [(u32, &str); 6] = [
+    (16, "favicon-16x16.png"),
+    (32, "favicon-32x32.png"),
+    (180, "apple-touch-icon.png"),
+    (192, "android-chrome-192x192.png"),
+    (512, "android-chrome-512x512.png"),
+    (1024, "icon-1024.png"),
+];
+
+/// ドキュメントとセル配列から PNG バイト列を生成する（オプション指定あり）。
+pub fn render_png_bytes_with_options(
     doc: &Document,
     cells: &[Cell],
     size: u32,
+    options: &ExportOptions,
 ) -> Result<Vec<u8>, String> {
     let size = size.max(16);
     let mut pixmap =
         Pixmap::new(size, size).ok_or_else(|| "PNG バッファの確保に失敗しました".to_string())?;
 
-    match doc.background {
-        Background::Transparent => pixmap.fill(Color::TRANSPARENT),
-        Background::White => pixmap.fill(Color::WHITE),
-        Background::Black => pixmap.fill(Color::BLACK),
-    }
+    let vb = export_view_box(doc, cells, options);
+    let scale = (size as f64 / vb.side) as f32;
+    let transform = Transform::from_row(
+        scale,
+        0.0,
+        0.0,
+        scale,
+        -(vb.x as f32) * scale,
+        -(vb.y as f32) * scale,
+    );
 
-    let scale = (size as f32) / (CANVAS_SIZE as f32);
-    let transform = Transform::from_scale(scale, scale);
+    let bg = match doc.background {
+        Background::Transparent => None,
+        Background::White => Some(Color::WHITE),
+        Background::Black => Some(Color::BLACK),
+    };
+    if let Some(bg) = bg {
+        pixmap.fill(bg);
+    } else {
+        pixmap.fill(Color::TRANSPARENT);
+    }
 
     for cell in cells {
         let Some(hex) = doc.fills.get(&cell.id) else {
@@ -42,10 +69,11 @@ pub fn render_png_bytes_from_cells(
         if cell.points.len() < 3 {
             continue;
         }
+        let pts = cell_shape(&cell.points, options.gap);
 
         let mut pb = PathBuilder::new();
-        pb.move_to(cell.points[0][0] as f32, cell.points[0][1] as f32);
-        for pt in &cell.points[1..] {
+        pb.move_to(pts[0][0] as f32, pts[0][1] as f32);
+        for pt in &pts[1..] {
             pb.line_to(pt[0] as f32, pt[1] as f32);
         }
         pb.close();
@@ -66,10 +94,47 @@ pub fn render_png_bytes_from_cells(
         .map_err(|e| format!("PNG のエンコードに失敗しました: {e}"))
 }
 
+/// ドキュメントとセル配列から PNG バイト列を生成する（キャンバス全体・隙間なし）。
+pub fn render_png_bytes_from_cells(
+    doc: &Document,
+    cells: &[Cell],
+    size: u32,
+) -> Result<Vec<u8>, String> {
+    let options = ExportOptions {
+        merge_same_color: false,
+        trim: false,
+        gap: 0.0,
+        ..ExportOptions::default()
+    };
+    render_png_bytes_with_options(doc, cells, size, &options)
+}
+
 /// ドキュメントから PNG バイト列を生成する。
 pub fn render_png_bytes(doc: &Document, size: u32) -> Result<Vec<u8>, String> {
     let cells = generate_cells(&doc.grid);
     render_png_bytes_from_cells(doc, &cells, size)
+}
+
+fn write_bytes(path: &Path, bytes: &[u8], what: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("ディレクトリの作成に失敗しました: {e}"))?;
+    }
+    fs::write(path, bytes).map_err(|e| format!("{what} ファイルの書き込みに失敗しました: {e}"))
+}
+
+/// PNG を指定パスへ書き出す（オプション指定あり）。
+pub fn export_png_to_file_with_options(
+    doc: &Document,
+    cells: &[Cell],
+    size: u32,
+    options: &ExportOptions,
+    path: &Path,
+) -> Result<(), String> {
+    let bytes = render_png_bytes_with_options(doc, cells, size, options)?;
+    write_bytes(path, &bytes, "PNG")
 }
 
 /// PNG を指定パスへ書き出す。
@@ -80,11 +145,63 @@ pub fn export_png_to_file(
     path: &Path,
 ) -> Result<(), String> {
     let bytes = render_png_bytes_from_cells(doc, cells, size)?;
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("ディレクトリの作成に失敗しました: {e}"))?;
+    write_bytes(path, &bytes, "PNG")
+}
+
+/// PNG 画像群（サイズ, PNG バイト列）を 1 つの ICO ファイルへ格納する（PNG 埋め込み形式）。
+pub fn encode_ico(images: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let count = images.len() as u16;
+    let header_len = 6 + 16 * images.len();
+    let total: usize = header_len + images.iter().map(|(_, b)| b.len()).sum::<usize>();
+    let mut out = Vec::with_capacity(total);
+
+    // ICONDIR
+    out.extend_from_slice(&0u16.to_le_bytes()); // reserved
+    out.extend_from_slice(&1u16.to_le_bytes()); // type = icon
+    out.extend_from_slice(&count.to_le_bytes());
+
+    // ICONDIRENTRY
+    let mut offset = header_len as u32;
+    for (size, bytes) in images {
+        let dim = if *size >= 256 { 0u8 } else { *size as u8 };
+        out.push(dim); // width
+        out.push(dim); // height
+        out.push(0); // palette colors
+        out.push(0); // reserved
+        out.extend_from_slice(&1u16.to_le_bytes()); // color planes
+        out.extend_from_slice(&32u16.to_le_bytes()); // bits per pixel
+        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
+        offset += bytes.len() as u32;
     }
-    fs::write(path, bytes).map_err(|e| format!("PNG ファイルの書き込みに失敗しました: {e}"))
+
+    for (_, bytes) in images {
+        out.extend_from_slice(bytes);
+    }
+    out
+}
+
+/// 指定フォルダへ favicon セット（favicon.ico ＋ 各種サイズの PNG）を書き出し、書き出したファイル名を返す。
+pub fn export_favicon_set(
+    doc: &Document,
+    cells: &[Cell],
+    options: &ExportOptions,
+    dir: &Path,
+) -> Result<Vec<String>, String> {
+    fs::create_dir_all(dir).map_err(|e| format!("フォルダの作成に失敗しました: {e}"))?;
+    let mut written = Vec::new();
+
+    let mut ico_images = Vec::with_capacity(ICO_SIZES.len());
+    for size in ICO_SIZES {
+        ico_images.push((size, render_png_bytes_with_options(doc, cells, size, options)?));
+    }
+    write_bytes(&dir.join("favicon.ico"), &encode_ico(&ico_images), "ICO")?;
+    written.push("favicon.ico".to_string());
+
+    for (size, name) in FAVICON_PNGS {
+        let bytes = render_png_bytes_with_options(doc, cells, size, options)?;
+        write_bytes(&dir.join(name), &bytes, "PNG")?;
+        written.push(name.to_string());
+    }
+    Ok(written)
 }

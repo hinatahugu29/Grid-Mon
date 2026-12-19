@@ -75,8 +75,8 @@ fn svg_export_contains_only_filled_polygons_and_no_grid_lines() {
     assert_eq!(svg.matches("<polygon ").count(), 3);
     assert!(!svg.contains("<line"), "グリッド線を含めてはいけない");
     assert!(!svg.contains("<rect"), "透明背景では背景 rect を出さない");
-    assert!(svg.contains(r##"<g fill="#2dd4bf">"##));
-    assert!(svg.contains(r##"<g fill="#f59e0b">"##));
+    assert!(svg.contains(r##"<g id="color-2dd4bf" fill="#2dd4bf">"##));
+    assert!(svg.contains(r##"<g id="color-f59e0b" fill="#f59e0b">"##));
 
     // 白背景のテスト
     doc.background = Background::White;

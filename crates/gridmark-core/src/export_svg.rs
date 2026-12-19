@@ -10,23 +10,12 @@ use i_overlay::float::simplify::SimplifyShape;
 
 use crate::CANVAS_SIZE;
 use crate::document::{Background, Document};
+use crate::export_common::{ExportOptions, cell_shape, export_view_box};
 use crate::geometry::{Point, polygon_signed_area};
 use crate::grids::{Cell, generate_cells};
 
-/// SVG 書き出しオプション。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SvgExportOptions {
-    /// true の場合、同色の隣接セルをブーリアンユニオンで 1 形状（`<path>`）へ結合する。
-    pub merge_same_color: bool,
-}
-
-impl Default for SvgExportOptions {
-    fn default() -> Self {
-        Self {
-            merge_same_color: true,
-        }
-    }
-}
+/// SVG 書き出しオプション（PNG と共通の [`ExportOptions`]）。
+pub type SvgExportOptions = ExportOptions;
 
 fn format_coord(v: f64) -> String {
     let rounded = (v * 100.0).round() / 100.0;
@@ -38,12 +27,16 @@ fn format_coord(v: f64) -> String {
 
 /// 同色セル群を `i_overlay` でユニオン結合し、輪郭の集合（形状 -> 輪郭 -> 頂点列）を返す。
 pub fn union_cell_polygons(cells: &[&Cell]) -> Vec<Vec<Vec<Point>>> {
-    let mut contours: Vec<Vec<Point>> = Vec::with_capacity(cells.len());
-    for cell in cells {
-        if cell.points.len() < 3 {
+    union_polygons(cells.iter().map(|c| c.points.clone()).collect())
+}
+
+/// 任意のポリゴン群をユニオン結合する。
+fn union_polygons(polys: Vec<Vec<Point>>) -> Vec<Vec<Vec<Point>>> {
+    let mut contours: Vec<Vec<Point>> = Vec::with_capacity(polys.len());
+    for mut pts in polys {
+        if pts.len() < 3 {
             continue;
         }
-        let mut pts = cell.points.clone();
         // FillRule::NonZero で確実に和集合になるよう、巻き順を統一（正の符号付き面積）
         if polygon_signed_area(&pts) < 0.0 {
             pts.reverse();
@@ -56,7 +49,19 @@ pub fn union_cell_polygons(cells: &[&Cell]) -> Vec<Vec<Vec<Point>>> {
     contours.simplify_shape(FillRule::NonZero)
 }
 
+/// `#rrggbb` から SVG の要素 ID（`color-rrggbb`）を作る。
+fn color_id(color: &str) -> String {
+    let hex: String = color
+        .trim_start_matches('#')
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    format!("color-{}", hex.to_lowercase())
+}
+
 /// ドキュメントとセル配列から SVG 文字列を生成する（オプション指定あり）。
+///
+/// 色ごとに `id="color-rrggbb"` を付けるため、Figma / Illustrator などで色単位に扱いやすい。
 pub fn render_svg_from_cells_with_options(
     doc: &Document,
     cells: &[Cell],
@@ -69,32 +74,34 @@ pub fn render_svg_from_cells_with_options(
         }
     }
 
+    let vb = export_view_box(doc, cells, &options);
+    let (vx, vy, vs) = (format_coord(vb.x), format_coord(vb.y), format_coord(vb.side));
     let size = format_coord(CANVAS_SIZE);
     let mut svg = String::with_capacity(4096);
     let _ = writeln!(
         svg,
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}" width="{size}" height="{size}">"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vx} {vy} {vs} {vs}" width="{size}" height="{size}">"#
     );
 
-    match doc.background {
-        Background::Transparent => {}
-        Background::White => {
-            let _ = writeln!(
-                svg,
-                r##"  <rect width="{size}" height="{size}" fill="#ffffff" />"##
-            );
-        }
-        Background::Black => {
-            let _ = writeln!(
-                svg,
-                r##"  <rect width="{size}" height="{size}" fill="#000000" />"##
-            );
-        }
+    let bg = match doc.background {
+        Background::Transparent => None,
+        Background::White => Some("#ffffff"),
+        Background::Black => Some("#000000"),
+    };
+    if let Some(bg) = bg {
+        let _ = writeln!(
+            svg,
+            r#"  <rect id="background" x="{vx}" y="{vy}" width="{vs}" height="{vs}" fill="{bg}" />"#
+        );
     }
 
     if options.merge_same_color {
         for (color, group_cells) in grouped {
-            let shapes = union_cell_polygons(&group_cells);
+            let polys = group_cells
+                .iter()
+                .map(|c| cell_shape(&c.points, options.gap))
+                .collect();
+            let shapes = union_polygons(polys);
             if shapes.is_empty() {
                 continue;
             }
@@ -120,21 +127,24 @@ pub fn render_svg_from_cells_with_options(
                 }
             }
             if !d.is_empty() {
+                let id = color_id(color);
                 let _ = writeln!(
                     svg,
-                    r#"  <path fill="{color}" fill-rule="evenodd" d="{d}" />"#
+                    r#"  <path id="{id}" fill="{color}" fill-rule="evenodd" d="{d}" />"#
                 );
             }
         }
     } else {
         for (color, group_cells) in grouped {
-            let _ = writeln!(svg, r#"  <g fill="{color}">"#);
+            let id = color_id(color);
+            let _ = writeln!(svg, r#"  <g id="{id}" fill="{color}">"#);
             for cell in group_cells {
                 if cell.points.len() < 3 {
                     continue;
                 }
+                let pts = cell_shape(&cell.points, options.gap);
                 svg.push_str(r#"    <polygon points=""#);
-                for (i, pt) in cell.points.iter().enumerate() {
+                for (i, pt) in pts.iter().enumerate() {
                     if i > 0 {
                         svg.push(' ');
                     }
@@ -157,6 +167,7 @@ pub fn render_svg_from_cells(doc: &Document, cells: &[Cell]) -> String {
         cells,
         SvgExportOptions {
             merge_same_color: false,
+            ..SvgExportOptions::default()
         },
     )
 }

@@ -6,6 +6,7 @@ use eframe::egui::{
 use gridmark_core::document::{Background, Document, Fills, Symmetry, flood_fill, symmetry_points};
 use gridmark_core::geometry::{CellRenderMesh, Point, SpatialIndex, parse_hex_color};
 use gridmark_core::grids::Cell;
+use gridmark_core::shapes::{ShapeKind, shape_cell_indices};
 use gridmark_core::{CANVAS_CENTER, CANVAS_SIZE};
 
 /// 描画ツール種別。
@@ -14,6 +15,21 @@ pub enum PaintTool {
     Brush,
     Eraser,
     Bucket,
+    Line,
+    Rect,
+    Ellipse,
+}
+
+impl PaintTool {
+    /// 図形ツールなら対応する図形種別を返す。
+    pub fn shape_kind(self) -> Option<ShapeKind> {
+        match self {
+            PaintTool::Line => Some(ShapeKind::Line),
+            PaintTool::Rect => Some(ShapeKind::Rect),
+            PaintTool::Ellipse => Some(ShapeKind::Ellipse),
+            _ => None,
+        }
+    }
 }
 
 /// キャンバスのズーム・パン状態。
@@ -69,6 +85,8 @@ pub struct CanvasState<'a> {
     pub stroke_snapshot: &'a mut Option<Fills>,
     pub stroke_changed: &'a mut bool,
     pub last_paint_pos: &'a mut Option<Point>,
+    /// 図形ツールのドラッグ始点と、消去モードかどうか。
+    pub shape_start: &'a mut Option<(Point, bool)>,
 }
 
 /// キャンバスを描画し、ズーム・パン・スポイト・クリック／ドラッグ補間塗りを処理する。
@@ -215,6 +233,54 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
                 result.stroke_ended = true;
             }
         }
+    } else if let Some(kind) = state.tool.shape_kind() {
+        // 4-C. 図形ツール（ドラッグで範囲を決め、離した時点で一括確定）
+        let is_dragging_shape = !is_panning
+            && (response.hovered() || response.dragged())
+            && (primary_down || secondary_down);
+        if is_dragging_shape && let Some(pos) = pointer_pos {
+            let pt = to_canvas(pos);
+            if state.shape_start.is_none() {
+                let erase = secondary_down || (primary_down && alt_held);
+                *state.shape_start = Some((pt, erase));
+                result.stroke_started = true;
+            }
+            *state.last_paint_pos = Some(pt);
+        } else if !primary_down
+            && !secondary_down
+            && let Some((start, erase)) = state.shape_start.take()
+        {
+            let end = state.last_paint_pos.take().unwrap_or(start);
+            let indices = shape_cell_indices(
+                kind,
+                start,
+                end,
+                state.cells,
+                state.spatial,
+                state.doc.symmetry,
+            );
+            let snapshot = state.doc.fills.clone();
+            let mut changed = false;
+            for idx in indices {
+                let id = &state.cells[idx].id;
+                if erase {
+                    changed |= state.doc.fills.remove(id).is_some();
+                } else if state.doc.fills.get(id).map(String::as_str) != Some(state.active_color_hex)
+                {
+                    state
+                        .doc
+                        .fills
+                        .insert(id.clone(), state.active_color_hex.to_string());
+                    changed = true;
+                }
+            }
+            if changed {
+                *state.stroke_snapshot = Some(snapshot);
+                *state.stroke_changed = true;
+                result.modified = true;
+            }
+            result.stroke_ended = true;
+        }
     } else {
         // 4-B. 塗り／消しゴム操作（ドラッグ間の線分補間あり）
         let is_painting_action = !is_panning
@@ -341,6 +407,58 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
         }
         if !hover_mesh.is_empty() {
             canvas_painter.add(Shape::mesh(hover_mesh));
+        }
+    }
+
+    // 5-3b. 図形ツールのドラッグ中プレビュー（対象セル＋図形の輪郭）
+    if let (Some(kind), Some((start, erase)), Some(end)) = (
+        state.tool.shape_kind(),
+        *state.shape_start,
+        *state.last_paint_pos,
+    ) {
+        let preview_color = if erase {
+            Color32::from_rgba_unmultiplied(239, 68, 68, 90)
+        } else if let Some([r, g, b, _]) = parse_hex_color(state.active_color_hex) {
+            Color32::from_rgba_unmultiplied(r, g, b, 140)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 80)
+        };
+        let mut mesh = Mesh::default();
+        for idx in shape_cell_indices(kind, start, end, state.cells, state.spatial, state.doc.symmetry)
+        {
+            append_cell_mesh(&mut mesh, &state.meshes[idx], preview_color, to_screen);
+        }
+        if !mesh.is_empty() {
+            canvas_painter.add(Shape::mesh(mesh));
+        }
+        let outline = Stroke::new(1.5, Color32::from_rgba_unmultiplied(255, 255, 255, 200));
+        let a = to_screen([start[0] as f32, start[1] as f32]);
+        let b = to_screen([end[0] as f32, end[1] as f32]);
+        match kind {
+            ShapeKind::Line => {
+                canvas_painter.line_segment([a, b], outline);
+            }
+            ShapeKind::Rect => {
+                canvas_painter.rect_stroke(
+                    Rect::from_two_pos(a, b),
+                    0.0,
+                    outline,
+                    egui::StrokeKind::Middle,
+                );
+            }
+            ShapeKind::Ellipse => {
+                let r = Rect::from_two_pos(a, b);
+                let pts: Vec<Pos2> = (0..64)
+                    .map(|i| {
+                        let t = i as f32 / 64.0 * std::f32::consts::TAU;
+                        Pos2::new(
+                            r.center().x + r.width() * 0.5 * t.cos(),
+                            r.center().y + r.height() * 0.5 * t.sin(),
+                        )
+                    })
+                    .collect();
+                canvas_painter.add(Shape::closed_line(pts, outline));
+            }
         }
     }
 

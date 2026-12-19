@@ -233,5 +233,33 @@
       "テスト 6 件追加（計 21 件通過）、clippy 警告なし、リリースビルド・起動確認"
     ],
     "notes": "UI 操作そのものの目視確認は未実施（起動のみ確認）。"
+  },
+  {
+    "timestamp": "2026-12-20T13:00:00+09:00",
+    "user_request_summary": "提案リストの次の機能も一任でまとめて進めてほしいという依頼。",
+    "task_summary": "書き出し強化（余白トリム・パディング・セル間の隙間・SVG の色 ID・favicon セット/ICO）と図形ツール（直線・矩形・楕円）を実装。",
+    "status": "completed",
+    "files_changed": [
+      "crates/gridmark-core/src/export_common.rs",
+      "crates/gridmark-core/src/shapes.rs",
+      "crates/gridmark-core/src/export_svg.rs",
+      "crates/gridmark-core/src/export_png.rs",
+      "crates/gridmark-core/src/lib.rs",
+      "crates/gridmark-core/tests/export_and_shapes.rs",
+      "crates/gridmark-core/tests/document.rs",
+      "crates/gridmark-app/src/app.rs",
+      "crates/gridmark-app/src/canvas.rs",
+      "crates/gridmark-app/src/panel.rs",
+      "crates/gridmark-app/src/i18n.rs",
+      "README.md",
+      "agent-work-log.json"
+    ],
+    "executed_actions": [
+      "ExportOptions（同色結合・トリム・パディング・隙間）を SVG/PNG 共通化",
+      "PNG 埋め込み形式の ICO エンコーダと favicon セット書き出しを追加（外部依存なし）",
+      "shape_cell_indices による直線・矩形・楕円ツールとドラッグ中プレビューを追加",
+      "テスト 6 件追加（計 27 件通過）、clippy 警告なし、リリースビルド・起動確認"
+    ],
+    "notes": "UI 操作の目視確認は未実施（起動のみ確認）。角丸の書き出しは未対応。"
   }
 ]
