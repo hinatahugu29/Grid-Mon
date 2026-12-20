@@ -150,7 +150,7 @@ Grid-Mon の図は、**レシピ**（JSON の操作スクリプト）からも�
 
 画像生成 AI の絵を、グリッドの図に落とし込めます。
 
-1. 画像生成 AI で絵を作り、PNG / JPEG で保存する（正方形・はっきりした色・単純な背景ほどきれいに落とし込めます）
+1. 画像生成 AI で絵を作り、PNG / JPEG / WebP / BMP で保存する（または画像をコピーしてアプリ上で `Ctrl + Shift + V` で直接貼り付けも可。正方形・はっきりした色・単純な背景ほどきれいに落とし込めます）
 2. 密度を決める（ロゴ風なら 24〜64、画像に近いモザイク画なら 128〜256。四角・六角形が最も細かくできます）
 3. 右パネルの「下絵」→「画像を読み込む」（またはキャンバスへドラッグ＆ドロップ）
 4. 色数（そのまま / 2〜16）・白背景を除外・パレットに合わせる、を選んで「グリッドへ自動トレース」
@@ -175,7 +175,7 @@ MCP やコマンドを使えない AI（ブラウザの ChatGPT や Claude な�
 適用は「元に戻す」で取り消せます。既定では白紙から作り直し、チェックを外すと今の図に描き足します。
 
 主な操作: `point`（太さ指定可）/ `line` / `rect` / `ellipse` / `circle` / `bucket` / `text`（文字で描く図）/
-`replace_color` / `clear` / `transform`（反転・回転・移動）/ `grid` / `symmetry` / `background` / レイヤー操作
+`replace_color` / `clear` / `transform`（反転・回転・移動）/ `grid` / `symmetry` / `background` / `export`（角丸・面取り・隙間など）/ レイヤー操作
 
 ### コマンドライン（`grid-mon-cli`）
 
@@ -288,5 +288,6 @@ cargo about generate --fail about.hbs -o THIRD-PARTY-LICENSES.txt
 - [i_overlay](https://github.com/iShape-Rust/iOverlay) (MIT OR Apache-2.0) — 同色セルのポリゴンユニオン演算に使用
 - [tiny-skia](https://github.com/linebender/tiny-skia) (BSD-3-Clause) — PNG ラスタライズに使用
 - [rfd](https://github.com/PolyMeilex/rfd) (MIT) — ネイティブファイルダイアログに使用
-- [image](https://github.com/image-rs/image) (MIT OR Apache-2.0) — 下絵画像（PNG / JPEG）の読み込みに使用
+- [image](https://github.com/image-rs/image) (MIT OR Apache-2.0) — 下絵画像（PNG / JPEG / WebP / BMP）の読み込みに使用
+- [arboard](https://github.com/1Password/arboard) (MIT OR Apache-2.0) — クリップボードからの下絵画像貼り付けに使用
 - [serde / serde_json](https://github.com/serde-rs/serde) (MIT OR Apache-2.0)

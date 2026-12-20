@@ -728,5 +728,48 @@
     "uploaded_images": [],
     "notes": "docs/ai-guide.md は grid-mon-cli に include_str! で埋め込まれているため、再ビルド後の grid-mon-cli guide / MCP get_guide にも即座に最新内容が反映される。",
     "artifacts": []
+  },
+  {
+    "timestamp": "2026-12-20T17:14:00+09:00",
+    "user_request_summary": "最新仕様（v1.3.0）と照らし合わせて、関連ドキュメント類の見直しが必要かどうかの確認依頼。",
+    "task_summary": "README.md、docs/mcp-setup.md、docs/ai-guide.md、docs/ai-chat-prompt.md を最新仕様と突き合わせて監査し、docs/mcp-setup.md（redoツール抜け・trace_image/exportの旧記述・履歴上限）、docs/ai-guide.md（ops一覧表へのexport行抜け）、README.md（PNG/JPEG旧表記とクレジットのarboard追記）の3ファイルに軽微な更新漏れがあることを特定して報告した。",
+    "ai_interpretation": "つまり、v1.3.0 での機能追加・仕様変更にともない、ドキュメント類に古い表記や記載漏れが残っていないかを総点検してほしいということですね。",
+    "status": "completed",
+    "duration_minutes": 1,
+    "files_changed": [
+      "agent-work-log.json"
+    ],
+    "executed_actions": [
+      "README.md、docs/mcp-setup.md、docs/ai-guide.md、docs/ai-chat-prompt.md の全内容を最新実装と照合",
+      "docs/mcp-setup.md・docs/ai-guide.md・README.md の細かな記述漏れ・旧表記をリストアップ",
+      "agent-work-log.json に確認結果を記録"
+    ],
+    "uploaded_images": [],
+    "notes": "docs/ai-chat-prompt.md および THIRD-PARTY-LICENSES.txt・scripts/package.ps1 は最新仕様と整合していることを確認した。",
+    "artifacts": []
+  },
+  {
+    "timestamp": "2026-12-20T17:16:00+09:00",
+    "user_request_summary": "特定したドキュメント 3 ファイル（docs/mcp-setup.md, docs/ai-guide.md, README.md）の微修正と、再ビルド・コミット・Push までの実施依頼。",
+    "task_summary": "docs/mcp-setup.md（redo 追加・trace_image/render_preview/export の最新仕様反映・履歴上限追記）、docs/ai-guide.md（ops 一覧へ export 行追記）、README.md（WebP/BMP・Ctrl+Shift+V・export・arboard クレジット追記）を更新し、scripts/package.ps1 でリリース再ビルドおよび配布 zip を更新した上でコミット・Push を完了した。",
+    "ai_interpretation": "つまり、ドキュメントと埋め込みガイド・配布パッケージを v1.3.0 の実装と 100% 一致させた状態まで仕上げてリモートへ反映してほしいということですね。",
+    "status": "completed",
+    "duration_minutes": 2,
+    "files_changed": [
+      "docs/mcp-setup.md",
+      "docs/ai-guide.md",
+      "README.md",
+      "agent-work-log.json"
+    ],
+    "executed_actions": [
+      "docs/mcp-setup.md のツール一覧とサーバー性質を v1.3.0 仕様へ更新",
+      "docs/ai-guide.md の ops 一覧テーブルに export 行を追加",
+      "README.md の対応画像形式・主な操作・依存クレジットを更新",
+      "scripts/package.ps1 で grid-mon-cli の埋め込みガイドと配布 zip を最新化・検証",
+      "agent-work-log.json を更新し、コミットおよび git push origin main を実行"
+    ],
+    "uploaded_images": [],
+    "notes": "docs/ai-guide.md の更新により grid-mon-cli.exe 内の埋め込みガイド（get_guide / guide）も最新化された。",
+    "artifacts": []
   }
 ]

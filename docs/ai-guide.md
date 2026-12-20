@@ -120,6 +120,7 @@ Grid-Mon は、幾何学的なグリッドのマスを塗ってロゴやマー�
 | `add_layer` | `name` | 編集中のレイヤーの上にレイヤーを追加し、そこを編集する（最大 3 枚） |
 | `select_layer` | `index` | 編集するレイヤーを選ぶ（0 が一番下） |
 | `layer_visible` | `index`、`visible` | レイヤーの表示を切り替える（非表示は書き出されない） |
+| `export` | `corner`、`corner_style`、`corner_target`、`gap`、`trim`、`padding`、`merge_same_color`、`layer_groups` | 書き出し・角丸・面取り設定を変える |
 
 ## 4. 文字で描く（`text`）
 
