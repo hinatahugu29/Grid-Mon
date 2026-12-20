@@ -8,7 +8,8 @@ use gridmark_core::brush::{brush_cells, brush_radius, connected_region};
 use crate::render_cache::FillRenderCache;
 use gridmark_core::document::{Background, Document, Fills, Symmetry, flood_fill, symmetry_points};
 use gridmark_core::export_common::{
-    CornerStyle, FilletCorner, MAX_CORNER, collect_fillet_corners,
+    CornerStyle, FilletCorner, MAX_CORNER, PathCmd, cell_shape, collect_fillet_corners,
+    contour_path_styled, union_polygons,
 };
 use gridmark_core::geometry::{CellRenderMesh, Point, SpatialIndex, parse_hex_color};
 use gridmark_core::grids::Cell;
@@ -852,8 +853,15 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
         }
     }
 
-    // 5-3d. フィレットツールの角ハンドル表示
+    // 5-3d. フィレットツールのベクター輪郭オーバーレイ（高ズームでも鮮明）と角ハンドル表示
     if state.tool == PaintTool::Fillet && !fillet_corners.is_empty() {
+        draw_fillet_vector_outline(
+            &canvas_painter,
+            state.doc,
+            state.cells,
+            state.cell_size,
+            &to_screen,
+        );
         let hovered_corner = response
             .hover_pos()
             .and_then(&find_nearest_corner)
@@ -1151,6 +1159,99 @@ fn draw_background(painter: &egui::Painter, rect: Rect, bg: Background) {
             }
             if !mesh.is_empty() {
                 painter.add(Shape::mesh(mesh));
+            }
+        }
+    }
+}
+
+/// フィレットツール選択中、結合＋フィレット済みの輪郭をベクター線として鮮明に重ね描きする。
+fn draw_fillet_vector_outline(
+    painter: &egui::Painter,
+    doc: &Document,
+    cells: &[Cell],
+    cell_size: f64,
+    to_screen: &impl Fn([f32; 2]) -> Pos2,
+) {
+    let opts = doc.export;
+    let radius = opts.corner.clamp(0.0, MAX_CORNER) * cell_size;
+    let fills = doc.visible_fills();
+    let mut grouped: std::collections::BTreeMap<&str, Vec<&Cell>> =
+        std::collections::BTreeMap::new();
+    for cell in cells {
+        if let Some(hex) = fills.get(&cell.id) {
+            grouped.entry(hex.as_str()).or_default().push(cell);
+        }
+    }
+    let stroke_dark = Stroke::new(2.4, Color32::from_black_alpha(120));
+    let stroke_light = Stroke::new(1.2, Color32::from_rgba_unmultiplied(255, 255, 255, 210));
+
+    for (_hex, group_cells) in grouped {
+        let polys: Vec<Vec<Point>> = group_cells
+            .iter()
+            .map(|c| cell_shape(&c.points, opts.gap))
+            .collect();
+        let shapes = if opts.merge_same_color {
+            union_polygons(polys)
+        } else {
+            vec![polys]
+        };
+        for shape in shapes {
+            for contour in shape {
+                let cmds = contour_path_styled(
+                    &contour,
+                    radius,
+                    opts.corner_style,
+                    opts.corner_target,
+                    cell_size,
+                    &doc.corner_overrides,
+                );
+                let mut pts: Vec<Pos2> = Vec::with_capacity(cmds.len() * 4);
+                let mut cur = [0.0f64, 0.0];
+                for cmd in cmds {
+                    match cmd {
+                        PathCmd::MoveTo(p) => {
+                            pts.push(to_screen([p[0] as f32, p[1] as f32]));
+                            cur = p;
+                        }
+                        PathCmd::LineTo(p) => {
+                            pts.push(to_screen([p[0] as f32, p[1] as f32]));
+                            cur = p;
+                        }
+                        PathCmd::QuadTo(c, p) => {
+                            const STEPS: usize = 8;
+                            for s in 1..=STEPS {
+                                let t = s as f64 / STEPS as f64;
+                                let u = 1.0 - t;
+                                let x = u * u * cur[0] + 2.0 * u * t * c[0] + t * t * p[0];
+                                let y = u * u * cur[1] + 2.0 * u * t * c[1] + t * t * p[1];
+                                pts.push(to_screen([x as f32, y as f32]));
+                            }
+                            cur = p;
+                        }
+                        PathCmd::CubicTo(c1, c2, p) => {
+                            const STEPS: usize = 12;
+                            for s in 1..=STEPS {
+                                let t = s as f64 / STEPS as f64;
+                                let u = 1.0 - t;
+                                let x = u * u * u * cur[0]
+                                    + 3.0 * u * u * t * c1[0]
+                                    + 3.0 * u * t * t * c2[0]
+                                    + t * t * t * p[0];
+                                let y = u * u * u * cur[1]
+                                    + 3.0 * u * u * t * c1[1]
+                                    + 3.0 * u * t * t * c2[1]
+                                    + t * t * t * p[1];
+                                pts.push(to_screen([x as f32, y as f32]));
+                            }
+                            cur = p;
+                        }
+                        PathCmd::Close => {}
+                    }
+                }
+                if pts.len() >= 3 {
+                    painter.add(Shape::closed_line(pts.clone(), stroke_dark));
+                    painter.add(Shape::closed_line(pts, stroke_light));
+                }
             }
         }
     }

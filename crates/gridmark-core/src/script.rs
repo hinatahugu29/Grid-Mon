@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::brush::{MAX_BRUSH_SIZE, MIN_BRUSH_SIZE, brush_cells};
 use crate::document::{Background, Document, Fills, Symmetry, flood_fill, symmetry_points};
+use crate::export_common::{CornerStyle, CornerTarget, MAX_CORNER, MAX_GAP, MAX_PADDING};
 use crate::geometry::{Point, SpatialIndex, build_adjacency, polygon_centroid};
 use crate::grids::{Cell, GridParams, GridType, generate_cells};
 use crate::selection::{
@@ -37,6 +38,9 @@ pub struct Recipe {
     /// 最初の描画色。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// 書き出し設定（角丸・面取り・隙間・トリムなど。指定された項目だけ上書き）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export: Option<ExportSpec>,
     #[serde(default)]
     pub ops: Vec<Op>,
     /// 読み込み時に見つけた注意（不明な項目など）。適用時に警告として報告する。
@@ -106,8 +110,29 @@ pub struct GridSpec {
     pub density: Option<u32>,
 }
 
+/// レシピの `export`（指定された項目だけ文書の書き出し設定へ上書きする）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExportSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_same_color: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub padding: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner_style: Option<CornerStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner_target: Option<CornerTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_groups: Option<bool>,
+}
+
 /// レシピの一番外側で使える項目。
-const RECIPE_KEYS: &[&str] = &["grid", "symmetry", "background", "color", "ops"];
+const RECIPE_KEYS: &[&str] = &["grid", "symmetry", "background", "color", "export", "ops"];
 
 /// 操作ごとに使える項目（`op` 以外）。塗る操作は共通で `color` と `erase` も使える。
 fn op_keys(op: &str) -> Option<&'static [&'static str]> {
@@ -115,6 +140,16 @@ fn op_keys(op: &str) -> Option<&'static [&'static str]> {
         "grid" => &["type", "density", "carry"],
         "symmetry" => &["mode"],
         "background" | "color" => &["value"],
+        "export" => &[
+            "merge_same_color",
+            "trim",
+            "padding",
+            "gap",
+            "corner",
+            "corner_style",
+            "corner_target",
+            "layer_groups",
+        ],
         "point" => &["at", "size", "color", "erase"],
         "line" => &["points", "color", "erase"],
         "rect" | "ellipse" => &["from", "to", "color", "erase"],
@@ -405,6 +440,8 @@ pub enum Op {
         index: usize,
         visible: bool,
     },
+    /// 書き出し設定（角丸・面取り・隙間・トリムなど）を更新する。
+    Export(ExportSpec),
 }
 
 fn default_true() -> bool {
@@ -432,6 +469,7 @@ impl Op {
             Op::AddLayer { .. } => "add_layer",
             Op::SelectLayer { .. } => "select_layer",
             Op::LayerVisible { .. } => "layer_visible",
+            Op::Export(_) => "export",
         }
     }
 }
@@ -527,6 +565,9 @@ pub fn apply_recipe(doc: &mut Document, recipe: &Recipe) -> ApplyReport {
     }
     if let Some(c) = &recipe.color {
         head.push(Op::Color { value: c.clone() });
+    }
+    if let Some(spec) = recipe.export {
+        head.push(Op::Export(spec));
     }
 
     for (i, op) in head.iter().chain(recipe.ops.iter()).enumerate() {
@@ -778,6 +819,7 @@ fn apply_op(
         }
         Op::Clear => {
             doc.clear_current_grid_fills();
+            doc.corner_overrides.clear();
             Ok(())
         }
         Op::Transform {
@@ -832,6 +874,42 @@ fn apply_op(
                 return Err(format!("レイヤー {index} はありません"));
             }
             doc.set_layer_visible(*index, *visible);
+            Ok(())
+        }
+        Op::Export(spec) => {
+            if let Some(v) = spec.merge_same_color {
+                doc.export.merge_same_color = v;
+            }
+            if let Some(v) = spec.trim {
+                doc.export.trim = v;
+            }
+            if let Some(v) = spec.padding {
+                if !v.is_finite() {
+                    return Err("padding は数値で指定してください".into());
+                }
+                doc.export.padding = v.clamp(0.0, MAX_PADDING);
+            }
+            if let Some(v) = spec.gap {
+                if !v.is_finite() {
+                    return Err("gap は数値で指定してください".into());
+                }
+                doc.export.gap = v.clamp(0.0, MAX_GAP);
+            }
+            if let Some(v) = spec.corner {
+                if !v.is_finite() {
+                    return Err("corner は数値で指定してください".into());
+                }
+                doc.export.corner = v.clamp(0.0, MAX_CORNER);
+            }
+            if let Some(v) = spec.corner_style {
+                doc.export.corner_style = v;
+            }
+            if let Some(v) = spec.corner_target {
+                doc.export.corner_target = v;
+            }
+            if let Some(v) = spec.layer_groups {
+                doc.export.layer_groups = v;
+            }
             Ok(())
         }
     }

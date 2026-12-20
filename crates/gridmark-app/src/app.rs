@@ -360,15 +360,18 @@ impl GridMarkApp {
     fn apply_grid_type_change(&mut self, prev: Document) {
         let old_cells = self.cache.cells.clone();
         self.cache.ensure_up_to_date(&self.doc.grid);
-        if self.carry_over_on_grid_switch
-            && self
+        if self.carry_over_on_grid_switch {
+            if self
                 .doc
                 .remap_layers_keep_source(&old_cells, &self.cache.cells)
-        {
-            self.status_message = Some(format!(
-                "{} へ全レイヤーの絵を写しました",
-                i18n::grid_type_label(self.doc.grid.grid_type)
-            ));
+            {
+                self.status_message = Some(format!(
+                    "{} へ全レイヤーの絵を写しました",
+                    i18n::grid_type_label(self.doc.grid.grid_type)
+                ));
+            }
+        } else {
+            self.doc.corner_overrides.clear();
         }
         self.history.push(prev);
         self.density_session = None;
@@ -377,7 +380,8 @@ impl GridMarkApp {
     fn clear_current_grid(&mut self) {
         let prev = self.doc.clone();
         self.doc.clear_current_grid_fills();
-        if self.doc.fills != prev.fills {
+        self.doc.corner_overrides.clear();
+        if self.doc.fills != prev.fills || self.doc.corner_overrides != prev.corner_overrides {
             self.history.push(prev);
             self.mark_dirty();
             self.status_message = Some("現在のグリッドの塗りを消去しました".to_string());

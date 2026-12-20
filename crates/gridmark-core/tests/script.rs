@@ -264,3 +264,35 @@ fn recipe_tolerates_comments_and_explains_common_mistakes() {
     // 正しい JSON には注意を付けない
     assert!(Recipe::from_json_str(r#"{"ops": [{"op": "clear"}]}"#).unwrap().notes.is_empty());
 }
+
+#[test]
+fn recipe_export_options_and_clear_corner_overrides() {
+    use gridmark_core::export_common::{CornerStyle, CornerTarget};
+
+    let json = r#"{
+        "grid": {"type": "square", "density": 8},
+        "export": {"corner": 0.45, "corner_style": "chamfer", "corner_target": "outer", "gap": 0.1, "trim": true},
+        "ops": [
+            {"op": "rect", "from": [0.2, 0.2], "to": [0.8, 0.8]},
+            {"op": "export", "corner": 1.25, "corner_style": "round", "layer_groups": true}
+        ]
+    }"#;
+    let recipe = Recipe::from_json_str(json).unwrap();
+    assert!(recipe.notes.is_empty(), "{:?}", recipe.notes);
+    let mut doc = Document::default();
+    let report = apply_recipe(&mut doc, &recipe);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert!((doc.export.corner - 1.25).abs() < 1e-9);
+    assert_eq!(doc.export.corner_style, CornerStyle::Round);
+    assert_eq!(doc.export.corner_target, CornerTarget::Outer);
+    assert!((doc.export.gap - 0.1).abs() < 1e-9);
+    assert!(doc.export.trim);
+    assert!(doc.export.layer_groups);
+
+    // clear で corner_overrides もクリアされる
+    doc.set_corner_override([250.0, 250.0], 0.8, None, 125.0);
+    assert_eq!(doc.corner_overrides.len(), 1);
+    let clear = Recipe::from_json_str(r#"{"ops": [{"op": "clear"}]}"#).unwrap();
+    apply_recipe(&mut doc, &clear);
+    assert!(doc.corner_overrides.is_empty());
+}

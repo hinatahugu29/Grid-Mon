@@ -183,6 +183,7 @@ fn tool_list() -> Value {
                 "symmetry": {"type": "string", "enum": symmetries},
                 "background": {"type": "string", "enum": backgrounds},
                 "color": {"type": "string", "description": "最初の描画色 #rrggbb"},
+                "export": {"type": "object", "description": "書き出し設定（corner, corner_style, corner_target, gap, trim, padding, merge_same_color, layer_groups）"},
                 "preview": {"type": "boolean", "description": "true ならプレビュー画像も返す"}
             }, "required": ["ops"]}
         },
