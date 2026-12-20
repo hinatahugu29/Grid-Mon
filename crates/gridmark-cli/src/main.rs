@@ -4,6 +4,7 @@
 //! grid-mon-cli apply <recipe.json|-> [--base <doc>] [-o <doc>] [--svg <path>] [--png <path>]
 //! grid-mon-cli render <doc> [--svg <path>] [--png <path>]
 //! grid-mon-cli inspect <doc> [--text-size N]
+//! grid-mon-cli trace <image> [--type T] [--density N] [--colors N] [-o <doc>] [--png <path>]
 //! grid-mon-cli guide
 //! grid-mon-cli mcp
 //! ```
@@ -17,7 +18,10 @@ use std::process::ExitCode;
 use gridmark_core::document::Document;
 use gridmark_core::script::{Recipe, apply_recipe};
 
-use common::{ExportSettings, export_png, export_svg, read_input, report_text, summary};
+use common::{
+    ExportSettings, TraceRequest, export_png, export_svg, load_image, parse_palette, read_input,
+    report_text, summary, trace_into,
+};
 
 const USAGE: &str = "\
 Grid-Mon CLI — レシピ（操作スクリプト）から図を作る・確認する
@@ -29,6 +33,8 @@ Grid-Mon CLI — レシピ（操作スクリプト）から図を作る・確認
       保存ファイルを SVG / PNG に書き出す
   grid-mon-cli inspect <doc.json> [--text-size N]
       文書の要約と文字の図を表示する
+  grid-mon-cli trace <image.png|jpg> [オプション]
+      画像（画像生成 AI の絵など）をグリッドへトレースする。--base がなければ新しい文書から始める
   grid-mon-cli guide
       AI 向けの説明書（レシピの書き方）を表示する
   grid-mon-cli mcp
@@ -42,6 +48,14 @@ apply のオプション:
   --trim              書き出しを塗った範囲に合わせて切り抜く
   --text-size N       結果の文字の図の大きさ（0 で表示しない）
   --strict            警告があれば終了コード 2 で終わる
+
+trace のオプション（-o / --svg / --png / --size / --trim / --base / --text-size / --strict も使える）:
+  --type <種類>       グリッドの種類（square / hex / polar など。既定は文書のまま＝新規なら square）
+  --density N         密度（上限は種類ごと。四角・六角形は 256 まで）
+  --colors N          減色後の色数（既定 6、0 で減色しない）
+  --palette <色,...>  指定した色だけに合わせる（例: \"#111827,#f59e0b,#ffffff\"）
+  --keep-white        白に近い背景も塗る（既定では塗らない）
+  --new-layer         編集中のレイヤーの上に新しいレイヤーを足してトレースする（--base の絵を残す）
 ";
 
 struct Args {
@@ -53,6 +67,7 @@ struct Args {
     export: ExportSettings,
     text_size: Option<usize>,
     strict: bool,
+    trace: TraceRequest,
 }
 
 fn parse_args(raw: &[String]) -> Result<Args, String> {
@@ -65,6 +80,7 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
         export: ExportSettings::default(),
         text_size: None,
         strict: false,
+        trace: TraceRequest::default(),
     };
     let mut it = raw.iter();
     while let Some(arg) = it.next() {
@@ -91,6 +107,30 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
                 );
             }
             "--trim" => a.export.trim = true,
+            "--type" => {
+                let v = value("--type")?;
+                a.trace.grid_type = Some(
+                    serde_json::from_value(serde_json::Value::String(v.clone()))
+                        .map_err(|_| format!("グリッドの種類 {v} はありません"))?,
+                );
+            }
+            "--density" => {
+                a.trace.density = Some(
+                    value("--density")?
+                        .parse()
+                        .map_err(|_| "--density は整数で指定してください".to_string())?,
+                );
+            }
+            "--colors" => {
+                a.trace.colors = value("--colors")?
+                    .parse()
+                    .map_err(|_| "--colors は整数で指定してください".to_string())?;
+            }
+            "--palette" => {
+                a.trace.palette = Some(parse_palette(value("--palette")?.split(','))?);
+            }
+            "--keep-white" => a.trace.ignore_white = false,
+            "--new-layer" => a.trace.new_layer = true,
             "--strict" => a.strict = true,
             s if s.starts_with("--") => return Err(format!("不明なオプション: {s}")),
             _ => a.positional.push(arg.clone()),
@@ -162,6 +202,37 @@ fn run(raw: Vec<String>) -> Result<ExitCode, String> {
                 println!("{w}");
             }
             Ok(if a.strict && !report.warnings.is_empty() {
+                ExitCode::from(2)
+            } else {
+                ExitCode::SUCCESS
+            })
+        }
+        "trace" => {
+            let a = parse_args(rest)?;
+            let [image_path] = a.positional.as_slice() else {
+                return Err("trace には画像ファイル（PNG / JPEG）を 1 つ指定してください".into());
+            };
+            let (rgba, w, h) = load_image(image_path.as_ref())?;
+            let mut doc = match &a.base {
+                Some(p) => Document::load_from_file(p.as_ref())?,
+                None => Document::default(),
+            };
+            let result = trace_into(&mut doc, &rgba, w, h, &a.trace)?;
+            let written = write_outputs(&doc, &a)?;
+            print!("{}", result.text());
+            if a.text_size != Some(0) {
+                println!();
+                print!("{}", summary(&doc, a.text_size.unwrap_or(0)));
+            }
+            if written.is_empty() {
+                eprintln!(
+                    "注意: -o / --svg / --png のいずれも指定されていないため、結果は保存されていません"
+                );
+            }
+            for w in written {
+                println!("{w}");
+            }
+            Ok(if a.strict && !result.warnings.is_empty() {
                 ExitCode::from(2)
             } else {
                 ExitCode::SUCCESS

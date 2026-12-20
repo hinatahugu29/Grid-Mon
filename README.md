@@ -104,6 +104,9 @@ Grid-Mon の図は、**レシピ**（JSON の操作スクリプト）からも�
 色数を絞る（4〜8）とロゴ・ポスター風に、「そのまま」にすると写真に近い仕上がりになります。
 トレースした図をチャット AI や MCP に渡して、さらに描き足してもらうこともできます。
 
+同じトレースは CLI（`grid-mon-cli trace`）と MCP（`trace_image`）からも使えます。
+画像生成と MCP の両方を使える AI なら、「絵を作る → グリッドへトレース → プレビューで確かめて描き足す」までを通しで行えます。
+
 ### チャット AI と組み合わせる（コマンド不要）
 
 MCP やコマンドを使えない AI（ブラウザの ChatGPT や Claude など）でも、アプリだけで使えます。
@@ -134,6 +137,9 @@ grid-mon-cli inspect shield.json
 # SVG / PNG に書き出す（--size で PNG の一辺、--trim で塗った範囲に切り抜き）
 grid-mon-cli render shield.json --svg shield.svg --png shield.png --size 2048 --trim
 
+# 画像をグリッドへトレースする（色数 6・白背景は塗らない。--palette で色を指定、--new-layer で別レイヤー）
+grid-mon-cli trace art.png --type square --density 128 --colors 6 -o art.json --png art_grid.png
+
 # 警告（読めない色・範囲外の座標など）があれば終了コード 2 で止める（自動処理向け）
 grid-mon-cli apply recipe.json -o out.json --strict
 ```
@@ -141,8 +147,8 @@ grid-mon-cli apply recipe.json -o out.json --strict
 ### MCP サーバー
 
 `grid-mon-cli mcp` で MCP サーバーとして起動します。Claude Desktop や Claude Code などの MCP クライアントから、
-`get_guide` / `new_document` / `open_document` / `apply_recipe` / `render_preview`（プレビュー画像を返す）/
-`describe` / `undo` / `save_document` / `export` を使えます。AI が「描く → 画像で確かめる → 直す」を
+`get_guide` / `new_document` / `open_document` / `apply_recipe` / `trace_image`（画像をグリッドへトレース）/
+`render_preview`（プレビュー画像を返す）/ `describe` / `undo` / `save_document` / `export` を使えます。AI が「描く → 画像で確かめる → 直す」を
 繰り返して図を作り、最後に保存ファイルを人がアプリで仕上げる、という使い方を想定しています。
 
 Claude Code への登録例（パスはビルドした場所に合わせてください）:

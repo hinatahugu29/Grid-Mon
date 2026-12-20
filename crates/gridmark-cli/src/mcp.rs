@@ -15,7 +15,8 @@ use gridmark_core::script::{Recipe, apply_recipe};
 use serde_json::{Value, json};
 
 use crate::common::{
-    ExportSettings, GUIDE, base64, export_png, export_svg, render_png, report_text, summary,
+    ExportSettings, GUIDE, TraceRequest, base64, base64_decode, decode_image, export_png,
+    export_svg, load_image, parse_palette, render_png, report_text, summary, trace_into,
 };
 
 const SUPPORTED_PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -25,7 +26,8 @@ const DEFAULT_PREVIEW_SIZE: u32 = 512;
 const INSTRUCTIONS: &str = "Grid-Mon はグリッドのマスを塗ってロゴを作るツールです。\
 最初に get_guide でレシピ（操作スクリプト）の書き方を読んでください。\
 座標は描画領域に対する 0〜1 の割合です。apply_recipe で描き、render_preview で画像を見て確認・修正し、\
-save_document で Grid-Mon アプリで開ける保存ファイルに書き出します。";
+save_document で Grid-Mon アプリで開ける保存ファイルに書き出します。\
+画像（画像生成 AI の絵など）から作るときは trace_image でグリッドへ取り込み、apply_recipe で描き足します。";
 
 struct Session {
     doc: Document,
@@ -178,6 +180,21 @@ fn tool_list() -> Value {
             }, "required": ["ops"]}
         },
         {
+            "name": "trace_image",
+            "description": "画像（PNG / JPEG）を作業中の文書のグリッドへトレースし、マスの色に落とし込む（Undo で戻せる）。画像生成 AI の絵をモザイク画やロゴ風の図にするときに使う。編集中のレイヤーの塗りは置き換わる（new_layer で別レイヤーにできる）。結果の要約とプレビュー画像を返す。",
+            "inputSchema": {"type": "object", "properties": {
+                "path": {"type": "string", "description": "画像ファイルのパス（path か data のどちらかが必要）"},
+                "data": {"type": "string", "description": "画像の Base64（data:image/png;base64,... の形も可）"},
+                "grid_type": {"type": "string", "enum": grid_types, "description": "グリッドの種類（省略時は今のまま）"},
+                "density": {"type": "integer", "minimum": GridParams::MIN_DENSITY, "maximum": GridParams::MAX_DENSITY, "description": "密度（省略時は今のまま）。画像に近づけるなら 128〜256（square・hex・polar・brick が 256 まで）、ロゴ風なら 24〜64"},
+                "colors": {"type": "integer", "minimum": 0, "maximum": 64, "description": "減色後の色数（既定 6、0 で減色しない）。ロゴ・ポスター風なら 3〜8"},
+                "palette": {"type": "array", "items": {"type": "string"}, "description": "この色（#rrggbb）だけに合わせる。colors より優先"},
+                "ignore_white": {"type": "boolean", "description": "白に近い背景を塗らない（既定 true）"},
+                "new_layer": {"type": "boolean", "description": "新しいレイヤーを足してそこへトレースする（既定 false）"},
+                "preview": {"type": "boolean", "description": "プレビュー画像も返す（既定 true）"}
+            }}
+        },
+        {
             "name": "render_preview",
             "description": "作業中の文書のプレビュー画像（PNG）と要約を返す。",
             "inputSchema": {"type": "object", "properties": {
@@ -194,7 +211,7 @@ fn tool_list() -> Value {
         },
         {
             "name": "undo",
-            "description": "直前の new_document / open_document / apply_recipe を取り消す。",
+            "description": "直前の new_document / open_document / apply_recipe / trace_image を取り消す。",
             "inputSchema": {"type": "object", "properties": {}}
         },
         {
@@ -298,6 +315,65 @@ fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Valu
             let body = format!("{}\n{}", report_text(&report), summary(&session.doc, 0));
             let mut content = vec![text(&body)];
             if preview {
+                let png = render_png(
+                    &session.doc,
+                    ExportSettings {
+                        size: DEFAULT_PREVIEW_SIZE,
+                        trim: false,
+                    },
+                )?;
+                content
+                    .push(json!({"type": "image", "data": base64(&png), "mimeType": "image/png"}));
+            }
+            Ok(content)
+        }
+        "trace_image" => {
+            let (rgba, w, h) = match (arg_str(args, "path"), arg_str(args, "data")) {
+                (Some(p), _) => load_image(p.as_ref())?,
+                (None, Some(d)) => decode_image(&base64_decode(d)?)?,
+                (None, None) => return Err("path か data のどちらかを指定してください".into()),
+            };
+            let mut req = TraceRequest {
+                grid_type: parse_enum::<GridType>(args, "grid_type")?,
+                density: args
+                    .get("density")
+                    .and_then(Value::as_u64)
+                    .map(|d| d.min(u32::MAX as u64) as u32),
+                new_layer: args
+                    .get("new_layer")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                ..TraceRequest::default()
+            };
+            if let Some(c) = args.get("colors").and_then(Value::as_u64) {
+                req.colors = c.min(64) as usize;
+            }
+            if let Some(b) = args.get("ignore_white").and_then(Value::as_bool) {
+                req.ignore_white = b;
+            }
+            if let Some(list) = args.get("palette").and_then(Value::as_array) {
+                req.palette = Some(parse_palette(list.iter().filter_map(Value::as_str))?);
+            }
+            let before = session.doc.clone();
+            let result = match trace_into(&mut session.doc, &rgba, w, h, &req) {
+                Ok(r) => r,
+                Err(e) => {
+                    session.doc = before;
+                    return Err(e);
+                }
+            };
+            if session.doc != before {
+                session.undo.push(before);
+                if session.undo.len() > MAX_UNDO {
+                    session.undo.remove(0);
+                }
+            }
+            let mut content = vec![text(&format!(
+                "{}\n{}",
+                result.text(),
+                summary(&session.doc, 0)
+            ))];
+            if args.get("preview").and_then(Value::as_bool).unwrap_or(true) {
                 let png = render_png(
                     &session.doc,
                     ExportSettings {
@@ -450,5 +526,60 @@ mod tests {
 
         let missing = call(&mut s, 6, "no/such", json!({}));
         assert_eq!(missing["error"]["code"], -32601);
+    }
+
+    /// Base64 の画像を受け取ってトレースし、Undo で元に戻せる。
+    #[test]
+    fn trace_image_from_base64_and_undo() {
+        let img = image::RgbaImage::from_fn(40, 40, |x, _| {
+            if x < 20 {
+                image::Rgba([0, 128, 0, 255])
+            } else {
+                image::Rgba([255, 255, 255, 255])
+            }
+        });
+        let mut png = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let mut s = Session {
+            doc: Document::default(),
+            path: None,
+            undo: Vec::new(),
+        };
+        let res = call(
+            &mut s,
+            1,
+            "tools/call",
+            json!({"name": "trace_image", "arguments": {
+                "data": format!("data:image/png;base64,{}", base64(&png)),
+                "grid_type": "square",
+                "density": 10,
+                "colors": 2
+            }}),
+        );
+        assert_eq!(res["result"]["isError"], false, "{res}");
+        let content = res["result"]["content"].as_array().unwrap();
+        assert_eq!(content[1]["type"], "image");
+        // 白い右半分は塗らず、左半分（10 × 5 マス）だけが緑になる
+        assert_eq!(s.doc.grid.density, 10);
+        assert_eq!(s.doc.fills.len(), 50);
+        assert!(s.doc.fills.values().all(|c| c == "#008000"));
+
+        call(
+            &mut s,
+            2,
+            "tools/call",
+            json!({"name": "undo", "arguments": {}}),
+        );
+        assert!(s.doc.fills.is_empty());
+        assert_eq!(s.doc.grid.density, 8);
+
+        let none = call(
+            &mut s,
+            3,
+            "tools/call",
+            json!({"name": "trace_image", "arguments": {}}),
+        );
+        assert_eq!(none["result"]["isError"], true);
     }
 }

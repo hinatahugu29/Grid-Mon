@@ -1366,6 +1366,7 @@ name = "gridmark-cli"
 version = "0.1.0"
 dependencies = [
  "gridmark-core",
+ "image",
  "serde",
  "serde_json",
 ]

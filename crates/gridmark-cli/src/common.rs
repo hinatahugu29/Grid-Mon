@@ -7,8 +7,11 @@ use gridmark_core::document::Document;
 use gridmark_core::export_common::ExportOptions;
 use gridmark_core::export_png::{export_png_to_file_with_options, render_png_bytes_with_options};
 use gridmark_core::export_svg::export_svg_to_file_with_options;
-use gridmark_core::script::GridContext;
+use gridmark_core::geometry::parse_hex_color;
+use gridmark_core::grids::GridType;
+use gridmark_core::script::{GridContext, Recipe, apply_recipe};
 pub use gridmark_core::script::{report_text, summary_text as summary};
+use gridmark_core::trace::{TraceOptions, trace_rgba_to_fills};
 
 /// AI 向けの説明書（docs/ai-guide.md を埋め込む）。
 pub const GUIDE: &str = include_str!("../../../docs/ai-guide.md");
@@ -66,6 +69,193 @@ pub fn render_png(doc: &Document, settings: ExportSettings) -> Result<Vec<u8>, S
     render_png_bytes_with_options(doc, &ctx.cells, settings.size, &settings.options())
 }
 
+/// トレースの前に画像の長辺をこのピクセル数まで縮める（アプリの下絵と同じ。セルの色の平均には十分）。
+const MAX_TRACE_SIDE: u32 = 2048;
+
+/// 画像トレースの指定。
+#[derive(Debug, Clone)]
+pub struct TraceRequest {
+    /// グリッドの種類（省略時は文書のまま）。
+    pub grid_type: Option<GridType>,
+    /// 密度（省略時は文書のまま。種類ごとの上限に丸める）。
+    pub density: Option<u32>,
+    /// 減色後の色数（0 で減色しない）。
+    pub colors: usize,
+    /// 白に近い背景を塗らない。
+    pub ignore_white: bool,
+    /// 指定した色だけに合わせる（`colors` より優先）。
+    pub palette: Option<Vec<[u8; 3]>>,
+    /// 編集中のレイヤーの上に新しいレイヤーを足して、そこへトレースする。
+    pub new_layer: bool,
+}
+
+impl Default for TraceRequest {
+    fn default() -> Self {
+        Self {
+            grid_type: None,
+            density: None,
+            colors: 6,
+            ignore_white: true,
+            palette: None,
+            new_layer: false,
+        }
+    }
+}
+
+/// トレースの結果。
+#[derive(Debug, Clone)]
+pub struct TraceResult {
+    pub filled: usize,
+    pub colors: usize,
+    pub warnings: Vec<String>,
+}
+
+impl TraceResult {
+    pub fn text(&self) -> String {
+        let mut s = format!(
+            "画像をトレースし、{} マスを {} 色で塗りました。\n",
+            self.filled, self.colors
+        );
+        for w in &self.warnings {
+            s.push_str(&format!("警告: {w}\n"));
+        }
+        s
+    }
+}
+
+/// PNG / JPEG のバイト列を RGBA に読み込む（大きい画像は縮める）。
+pub fn decode_image(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+    let img = image::load_from_memory(bytes).map_err(|e| format!("画像を読めません: {e}"))?;
+    let img = if img.width().max(img.height()) > MAX_TRACE_SIDE {
+        img.resize(
+            MAX_TRACE_SIDE,
+            MAX_TRACE_SIDE,
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        img
+    };
+    let rgba = img.to_rgba8();
+    let (w, h) = (rgba.width(), rgba.height());
+    Ok((rgba.into_raw(), w, h))
+}
+
+/// 画像ファイルを RGBA に読み込む。
+pub fn load_image(path: &Path) -> Result<(Vec<u8>, u32, u32), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{} を読めません: {e}", path.display()))?;
+    decode_image(&bytes)
+}
+
+/// `#rrggbb` の並びをトレース用のパレットにする。
+pub fn parse_palette<'a>(
+    colors: impl IntoIterator<Item = &'a str>,
+) -> Result<Vec<[u8; 3]>, String> {
+    let mut out = Vec::new();
+    for c in colors {
+        let c = c.trim();
+        if c.is_empty() {
+            continue;
+        }
+        let [r, g, b, _] =
+            parse_hex_color(c).ok_or_else(|| format!("色 {c:?} を読めません（#rrggbb 形式）"))?;
+        out.push([r, g, b]);
+    }
+    if out.is_empty() {
+        return Err("パレットに色がありません".into());
+    }
+    Ok(out)
+}
+
+/// 画像を文書の編集中のレイヤーへトレースする（そのレイヤーの今の塗りは置き換わる）。
+///
+/// グリッドの変更とレイヤーの追加はレシピの `grid`・`add_layer` 操作と同じ扱い
+/// （ほかのレイヤーの絵は新しいグリッドへ写す）。
+pub fn trace_into(
+    doc: &mut Document,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    req: &TraceRequest,
+) -> Result<TraceResult, String> {
+    let mut ops = Vec::new();
+    if req.grid_type.is_some() || req.density.is_some() {
+        let mut op = serde_json::json!({"op": "grid"});
+        if let Some(t) = req.grid_type {
+            op["type"] = serde_json::to_value(t).map_err(|e| e.to_string())?;
+        }
+        if let Some(d) = req.density {
+            op["density"] = d.into();
+        }
+        ops.push(op);
+    }
+    if req.new_layer {
+        ops.push(serde_json::json!({"op": "add_layer", "name": "トレース"}));
+    }
+    let mut warnings = Vec::new();
+    if !ops.is_empty() {
+        let recipe = Recipe::from_value(serde_json::Value::Array(ops))?;
+        warnings.extend(apply_recipe(doc, &recipe).warnings);
+    }
+
+    let ctx = GridContext::new(&doc.grid);
+    let opts = TraceOptions {
+        max_colors: req.colors,
+        alpha_threshold: 128,
+        ignore_white_bg: req.ignore_white,
+        palette: req.palette.clone(),
+    };
+    doc.fills = trace_rgba_to_fills(rgba, width, height, &ctx.cells, &doc.fills, &opts);
+
+    let filled = ctx
+        .cells
+        .iter()
+        .filter(|c| doc.fills.contains_key(&c.id))
+        .count();
+    let mut used: Vec<&String> = doc.fills.values().collect();
+    used.sort();
+    used.dedup();
+    if filled == 0 {
+        warnings.push(
+            "塗れるマスがありませんでした（画像が白い背景だけなら ignore_white を外してください）"
+                .into(),
+        );
+    }
+    Ok(TraceResult {
+        filled,
+        colors: used.len(),
+        warnings,
+    })
+}
+
+/// 標準の Base64 をデコードする（MCP で画像データを受け取る用。空白・改行は無視）。
+pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
+    // data:image/png;base64,... の形も受け付ける
+    let s = s.split_once("base64,").map_or(s, |(_, rest)| rest);
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for ch in s.bytes() {
+        let v = match ch {
+            b'A'..=b'Z' => ch - b'A',
+            b'a'..=b'z' => ch - b'a' + 26,
+            b'0'..=b'9' => ch - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => break,
+            c if c.is_ascii_whitespace() => continue,
+            _ => return Err("Base64 として読めない文字があります".into()),
+        };
+        buf = (buf << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1 << bits) - 1;
+        }
+    }
+    Ok(out)
+}
+
 /// 標準の Base64 エンコード（MCP の画像返却用）。
 pub fn base64(bytes: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -95,7 +285,7 @@ pub fn base64(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::base64;
+    use super::*;
 
     #[test]
     fn base64_matches_rfc4648() {
@@ -104,5 +294,70 @@ mod tests {
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn base64_roundtrip() {
+        for data in [
+            &b""[..],
+            b"f",
+            b"fo",
+            b"foo",
+            b"foobar",
+            &[0u8, 255, 128, 7, 9],
+        ] {
+            assert_eq!(base64_decode(&base64(data)).unwrap(), data);
+        }
+        assert_eq!(
+            base64_decode("data:image/png;base64,Zm9v\nYmFy").unwrap(),
+            b"foobar"
+        );
+        assert!(base64_decode("Zm9v*").is_err());
+    }
+
+    /// 左半分が赤・右半分が青の画像を四角 8 にトレースすると、左右で色が分かれる。
+    #[test]
+    fn trace_splits_two_color_image() {
+        let (w, h) = (64u32, 64u32);
+        let mut rgba = Vec::new();
+        for _y in 0..h {
+            for x in 0..w {
+                rgba.extend_from_slice(if x < w / 2 {
+                    &[255, 0, 0, 255]
+                } else {
+                    &[0, 0, 255, 255]
+                });
+            }
+        }
+        let mut doc = Document::default();
+        let req = TraceRequest {
+            grid_type: Some(GridType::Square),
+            density: Some(16),
+            colors: 2,
+            new_layer: true,
+            ..TraceRequest::default()
+        };
+        let r = trace_into(&mut doc, &rgba, w, h, &req).unwrap();
+        assert_eq!(doc.grid.density, 16);
+        assert_eq!(doc.layer_count(), 2);
+        assert_eq!(r.filled, 256);
+        assert_eq!(r.colors, 2);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let hexes: Vec<&String> = doc.fills.values().collect();
+        assert!(hexes.iter().any(|c| c.as_str() == "#ff0000"));
+        assert!(hexes.iter().any(|c| c.as_str() == "#0000ff"));
+
+        // パレット指定では、指定した色だけになる
+        let mut doc2 = Document::default();
+        let req2 = TraceRequest {
+            palette: Some(parse_palette(["#111111", "#eeeeee"]).unwrap()),
+            ..TraceRequest::default()
+        };
+        trace_into(&mut doc2, &rgba, w, h, &req2).unwrap();
+        assert!(
+            doc2.fills
+                .values()
+                .all(|c| c == "#111111" || c == "#eeeeee")
+        );
     }
 }

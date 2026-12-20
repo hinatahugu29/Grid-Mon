@@ -76,7 +76,7 @@ Grid-Mon は、幾何学的なグリッドのマスを塗ってロゴやマー�
   一部だけ（顔・文字などの細部）に使ってください。
 - `describe` や `inspect` の文字の図は最大 48×48 に縮めた要約です。高密度の図では 1 文字 = 1 マスにならないので、
   そのまま `text` に写しても再現できません。形の確認には `render_preview`（画像）を使ってください。
-- 写真のような図は、レシピで描くより、人がアプリの「下絵」→「グリッドへ自動トレース」で画像を取り込むほうが向いています。
+- 写真のような図は、レシピで描くより画像から取り込むほうが向いています（9 章のトレース）。
   レシピはその上に描き足す（文字やマークを重ねる・色を置き換える）用途に使えます。
 
 ### 対称モード（`symmetry`）
@@ -220,6 +220,7 @@ grid-mon-cli apply more.json --base logo.json -o logo.json    # 既存のファ�
 grid-mon-cli inspect logo.json                                # 要約と文字の図
 grid-mon-cli render logo.json --svg logo.svg --trim           # 書き出し
 grid-mon-cli render logo.json --png logo.png --size 2048       # PNG の一辺を指定
+grid-mon-cli trace art.png --type square --density 128 -o art.json --png out.png  # 画像をトレース
 grid-mon-cli guide                                            # このガイド
 ```
 
@@ -230,8 +231,29 @@ grid-mon-cli guide                                            # このガイド
 
 `grid-mon-cli mcp` を MCP クライアントに登録すると、次のツールを使えます。
 
-`get_guide`、`new_document`、`open_document`、`apply_recipe`、`render_preview`、`describe`、
-`undo`、`save_document`、`export`
+`get_guide`、`new_document`、`open_document`、`apply_recipe`、`trace_image`、`render_preview`、
+`describe`、`undo`、`save_document`、`export`
 
 サーバーは「作業中の文書」を 1 つ持ちます。`apply_recipe` は差分として描き足すので、
 少しずつ適用して `render_preview` で確かめながら進められます。
+
+## 9. 画像からトレースする（`trace_image` / `grid-mon-cli trace`）
+
+画像（PNG / JPEG。画像生成 AI の絵など）を、今のグリッドのマスの色に落とし込みます。
+各マスの範囲の色を平均し、指定した色数に減色して塗ります。画像は縦横比を保ってキャンバスの中央に合わせます。
+
+| MCP の引数 | CLI のオプション | 内容 |
+|---|---|---|
+| `path` / `data` | 画像のパス（位置引数） | 画像ファイルのパス、または Base64（`data:image/png;base64,...` も可） |
+| `grid_type`、`density` | `--type`、`--density` | トレースする前にグリッドを変える（省略時は今のまま） |
+| `colors` | `--colors` | 減色後の色数（既定 6、0 で減色しない） |
+| `palette` | `--palette "#111827,#f59e0b"` | 指定した色だけに合わせる（`colors` より優先） |
+| `ignore_white` | `--keep-white`（で塗る） | 白に近い背景を塗らない（既定で塗らない） |
+| `new_layer` | `--new-layer` | 新しいレイヤーを足してそこへトレースする |
+
+- 編集中のレイヤーの塗りは置き換わります。今の絵を残したいときは `new_layer` を使います。
+- 密度の目安: 画像に近づけるなら 128〜256（`square`・`hex`・`polar`・`brick` が 256 まで）、ロゴ・アイコン風なら 24〜64。
+- 色数の目安: ロゴ・ポスター風なら 3〜8、写真に近づけるなら 16〜32、または 0。
+- 元の画像は、正方形・はっきりした色・単純な背景（白や透明）ほどきれいに落とし込めます。
+  画像生成 AI には「フラットな配色、白背景、中央に大きく」などと頼むと向いた絵になります。
+- トレースの後は `render_preview` で確かめ、`apply_recipe` で文字やマークを重ねたり、`replace_color` で色を整えたりできます。
