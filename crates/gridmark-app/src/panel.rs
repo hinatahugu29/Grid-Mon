@@ -127,6 +127,7 @@ pub struct PanelActions {
     pub layer_move: Option<isize>,
     pub layer_merge_down: bool,
     pub load_underlay: bool,
+    pub paste_underlay: bool,
     pub clear_underlay: bool,
     /// 自動グリッド化（max_colors, ignore_white_bg, use_palette）。
     pub trace_underlay: Option<(usize, bool, bool)>,
@@ -707,9 +708,50 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
                 {
                     u.opacity = pct as f32 / 100.0;
                 }
-                ui.horizontal(|ui| {
+                let mut scale_pct = (u.scale * 100.0).round() as u32;
+                if ui
+                    .add(
+                        egui::Slider::new(&mut scale_pct, 25..=300)
+                            .suffix("%")
+                            .text("拡大率"),
+                    )
+                    .changed()
+                {
+                    u.scale = scale_pct as f32 / 100.0;
+                }
+                let mut ox_pct = (u.offset_x * 100.0).round() as i32;
+                if ui
+                    .add(egui::Slider::new(&mut ox_pct, -50..=50).suffix("%").text("位置 X"))
+                    .changed()
+                {
+                    u.offset_x = ox_pct as f32 / 100.0;
+                }
+                let mut oy_pct = (u.offset_y * 100.0).round() as i32;
+                if ui
+                    .add(egui::Slider::new(&mut oy_pct, -50..=50).suffix("%").text("位置 Y"))
+                    .changed()
+                {
+                    u.offset_y = oy_pct as f32 / 100.0;
+                }
+                ui.horizontal_wrapped(|ui| {
                     if ui.small_button(i18n::BTN_LOAD_UNDERLAY).clicked() {
                         actions.load_underlay = true;
+                    }
+                    if ui
+                        .small_button("クリップボードから貼付")
+                        .on_hover_text("コピーした画像（スクショ・画像生成AIなど）を下絵として貼り付けます (Ctrl+Shift+V)")
+                        .clicked()
+                    {
+                        actions.paste_underlay = true;
+                    }
+                    if ((u.scale - 1.0).abs() > 0.001
+                        || u.offset_x.abs() > 0.001
+                        || u.offset_y.abs() > 0.001)
+                        && ui.small_button("位置リセット").clicked()
+                    {
+                        u.scale = 1.0;
+                        u.offset_x = 0.0;
+                        u.offset_y = 0.0;
                     }
                     if ui.small_button(i18n::BTN_CLEAR_UNDERLAY).clicked() {
                         actions.clear_underlay = true;
@@ -746,13 +788,22 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
                 }
             }
             None => {
-                if ui
-                    .button(i18n::BTN_LOAD_UNDERLAY)
-                    .on_hover_text(i18n::HINT_UNDERLAY)
-                    .clicked()
-                {
-                    actions.load_underlay = true;
-                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button(i18n::BTN_LOAD_UNDERLAY)
+                        .on_hover_text(i18n::HINT_UNDERLAY)
+                        .clicked()
+                    {
+                        actions.load_underlay = true;
+                    }
+                    if ui
+                        .button("クリップボードから貼付")
+                        .on_hover_text("コピーした画像（スクショ・画像生成AIなど）を下絵として貼り付けます (Ctrl+Shift+V)")
+                        .clicked()
+                    {
+                        actions.paste_underlay = true;
+                    }
+                });
             }
         }
         ui.separator();

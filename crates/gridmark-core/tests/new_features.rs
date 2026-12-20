@@ -121,6 +121,7 @@ fn trace_rgba_to_fills_handles_quantization_white_bg_and_palette() {
         alpha_threshold: 128,
         ignore_white_bg: true,
         palette: None,
+        ..TraceOptions::default()
     };
     let fills = trace_rgba_to_fills(&rgba, w, h, &cells, &Fills::new(), &opts);
     // 左半分 (8セル) + 右下 (4セル) = 12セルが塗られ、右上の白 (4セル) は除外
@@ -135,6 +136,7 @@ fn trace_rgba_to_fills_handles_quantization_white_bg_and_palette() {
         alpha_threshold: 128,
         ignore_white_bg: true,
         palette: Some(vec![[255, 0, 0], [0, 0, 255]]),
+        ..TraceOptions::default()
     };
     let fills_pal = trace_rgba_to_fills(&rgba, w, h, &cells, &Fills::new(), &opts_pal);
     assert_eq!(fills_pal.get("s-0-0").map(String::as_str), Some("#ff0000"));
@@ -221,4 +223,50 @@ fn trace_white_background_leaves_no_blended_edge_colors() {
             );
         }
     }
+}
+
+#[test]
+fn trace_oklab_roundtrip_and_scale_offset() {
+    use gridmark_core::trace::{oklab_to_srgb, srgb_to_oklab};
+
+    // Oklab 往復変換の精度検証（誤差 ±1 以内）
+    for rgb in [
+        [0, 0, 0],
+        [255, 255, 255],
+        [255, 0, 0],
+        [0, 255, 0],
+        [0, 0, 255],
+        [45, 212, 191],
+        [30, 58, 138],
+        [250, 204, 21],
+    ] {
+        let back = oklab_to_srgb(srgb_to_oklab(rgb));
+        for ch in 0..3 {
+            assert!(
+                rgb[ch].abs_diff(back[ch]) <= 1,
+                "rgb={rgb:?} back={back:?}"
+            );
+        }
+    }
+
+    // 全面緑の画像を scale=0.5, offset_x=0.25 で右半分中央へずらすと、左端セルは塗られず右寄りセルが塗られる
+    let (w, h) = (40u32, 40u32);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for _ in 0..(w * h) {
+        rgba.extend_from_slice(&[16, 185, 129, 255]);
+    }
+    let cells = generate_cells(&GridParams {
+        grid_type: GridType::Square,
+        density: 4,
+    });
+    let opts = TraceOptions {
+        max_colors: 0,
+        scale: 0.5,
+        offset_x: 0.25,
+        offset_y: 0.0,
+        ..TraceOptions::default()
+    };
+    let fills = trace_rgba_to_fills(&rgba, w, h, &cells, &Fills::new(), &opts);
+    assert!(!fills.contains_key("s-1-0"), "左端は範囲外");
+    assert!(fills.contains_key("s-1-2") && fills.contains_key("s-1-3"), "右半分の中央が塗られる");
 }

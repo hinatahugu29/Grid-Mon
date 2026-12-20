@@ -1353,6 +1353,7 @@ dependencies = [
 name = "gridmark-app"
 version = "1.2.0"
 dependencies = [
+ "arboard",
  "eframe",
  "gridmark-core",
  "image",

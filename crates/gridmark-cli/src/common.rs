@@ -243,6 +243,7 @@ pub fn trace_into(
         alpha_threshold: 128,
         ignore_white_bg: req.ignore_white,
         palette: req.palette.clone(),
+        ..TraceOptions::default()
     };
     doc.fills = trace_rgba_to_fills(rgba, width, height, &ctx.cells, &doc.fills, &opts);
 

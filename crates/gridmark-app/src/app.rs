@@ -715,6 +715,32 @@ impl GridMarkApp {
         self.load_underlay_path(ctx, &path);
     }
 
+    fn paste_underlay_from_clipboard(&mut self, ctx: &egui::Context) {
+        let result = arboard::Clipboard::new()
+            .map_err(|e| format!("クリップボードを開けませんでした: {e}"))
+            .and_then(|mut cb| {
+                cb.get_image()
+                    .map_err(|_| "クリップボードに画像がありません".to_string())
+            })
+            .and_then(|img| {
+                let w = img.width as u32;
+                let h = img.height as u32;
+                Underlay::from_rgba(ctx, img.bytes.into_owned(), w, h, "クリップボード画像")
+            });
+        match result {
+            Ok(u) => {
+                self.status_message = Some(format!(
+                    "クリップボードの画像を下絵に貼り付けました ({}×{})",
+                    u.width, u.height
+                ));
+                self.underlay = Some(u);
+            }
+            Err(err) => {
+                self.status_message = Some(err);
+            }
+        }
+    }
+
     /// 下絵画像を現在のグリッドへ自動トレース（Undo 可）。
     fn trace_underlay_to_grid(&mut self, max_colors: usize, ignore_white: bool, use_palette: bool) {
         let Some(u) = self.underlay.as_ref() else {
@@ -735,6 +761,9 @@ impl GridMarkApp {
             alpha_threshold: 128,
             ignore_white_bg: ignore_white,
             palette,
+            scale: u.scale as f64,
+            offset_x: u.offset_x as f64,
+            offset_y: u.offset_y as f64,
         };
         let traced = trace_rgba_to_fills(
             &u.rgba,
@@ -1180,6 +1209,7 @@ impl GridMarkApp {
         let mut act_brush_size_delta: i32 = 0;
         let mut act_fillet_tool = false;
         let mut act_toggle_fillet_preview = false;
+        let mut act_paste_underlay = false;
         let selection_active = !self.selection.is_empty();
 
         ctx.input(|i| {
@@ -1257,6 +1287,9 @@ impl GridMarkApp {
             }
             if cmd && shift && i.key_pressed(egui::Key::C) {
                 act_copy_svg = true;
+            }
+            if cmd && shift && i.key_pressed(egui::Key::V) {
+                act_paste_underlay = true;
             }
             if cmd && i.key_pressed(egui::Key::Num0) {
                 act_reset_view = true;
@@ -1376,6 +1409,9 @@ impl GridMarkApp {
         }
         if act_copy_svg {
             self.copy_svg_to_clipboard(ctx);
+        }
+        if act_paste_underlay {
+            self.paste_underlay_from_clipboard(ctx);
         }
         if act_brush {
             self.tool = PaintTool::Brush;
@@ -1909,6 +1945,9 @@ impl eframe::App for GridMarkApp {
         if panel_actions.load_underlay {
             self.load_underlay(&ctx);
         }
+        if panel_actions.paste_underlay {
+            self.paste_underlay_from_clipboard(&ctx);
+        }
         if panel_actions.clear_underlay {
             self.underlay = None;
         }
@@ -1987,6 +2026,9 @@ impl eframe::App for GridMarkApp {
                             texture: u.texture.id(),
                             aspect: u.aspect,
                             opacity: u.opacity,
+                            scale: u.scale,
+                            offset_x: u.offset_x,
+                            offset_y: u.offset_y,
                         }),
                 };
                 show_canvas(ui, &mut canvas_state)

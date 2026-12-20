@@ -56,6 +56,9 @@ pub struct UnderlayView {
     pub texture: egui::TextureId,
     pub aspect: f32,
     pub opacity: f32,
+    pub scale: f32,
+    pub offset_x: f32,
+    pub offset_y: f32,
 }
 
 const SELECTION_ACCENT: Color32 = Color32::from_rgb(56, 189, 248);
@@ -656,15 +659,17 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
     let canvas_painter = ui.painter_at(canvas_rect.intersect(outer_rect));
     draw_background(&canvas_painter, canvas_rect, state.doc.background);
 
-    // 5-1b. 下絵（キャンバスに収まるよう縦横比を保って中央に配置）
+    // 5-1b. 下絵（キャンバスに収まるよう縦横比を保って中央に配置＋拡大率・オフセット反映）
     if let Some(u) = state.underlay {
         let side = canvas_rect.width();
-        let size = if u.aspect >= 1.0 {
+        let base_size = if u.aspect >= 1.0 {
             Vec2::new(side, side / u.aspect)
         } else {
             Vec2::new(side * u.aspect, side)
         };
-        let rect = Rect::from_center_size(canvas_rect.center(), size);
+        let size = base_size * u.scale.clamp(0.1, 4.0);
+        let center = canvas_rect.center() + Vec2::new(u.offset_x * side, u.offset_y * side);
+        let rect = Rect::from_center_size(center, size);
         canvas_painter.image(
             u.texture,
             rect,

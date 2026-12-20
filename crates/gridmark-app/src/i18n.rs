@@ -80,7 +80,8 @@ pub const SEC_UNDERLAY: &str = "下絵";
 pub const BTN_LOAD_UNDERLAY: &str = "画像を読み込む...";
 pub const BTN_CLEAR_UNDERLAY: &str = "外す";
 pub const LABEL_UNDERLAY_OPACITY: &str = "不透明度";
-pub const HINT_UNDERLAY: &str = "PNG / JPEG をなぞり描き用に敷きます（書き出し・保存には含まれません）";
+pub const HINT_UNDERLAY: &str =
+    "PNG / JPEG / WebP / BMP をなぞり描き用に敷きます（書き出し・保存には含まれません）";
 pub const MENU_RECENT: &str = "最近使ったファイル";
 pub const SEC_LAYERS: &str = "レイヤー（上が手前・最大3枚）";
 pub const HINT_LAYER_VISIBLE: &str = "表示 / 非表示（非表示のレイヤーは書き出しにも含まれません）";
@@ -158,6 +159,7 @@ pub const SHORTCUT_ROWS: &[(&str, &str)] = &[
     ("Ctrl+S / Ctrl+Shift+S", "保存 / 名前を付けて保存"),
     ("Ctrl+E", "SVG 書き出し"),
     ("Ctrl+Shift+C", "SVG をクリップボードへコピー"),
+    ("Ctrl+Shift+V", "クリップボードの画像を下絵として貼り付け"),
     ("F1 / ?", "このショートカット一覧を表示"),
 ];
 
