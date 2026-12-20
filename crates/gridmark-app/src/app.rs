@@ -160,7 +160,7 @@ pub struct GridMarkApp {
 }
 
 impl GridMarkApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, initial_path: Option<PathBuf>) -> Self {
         setup_visuals(&cc.egui_ctx);
         setup_japanese_fonts(&cc.egui_ctx);
 
@@ -178,7 +178,7 @@ impl GridMarkApp {
         let cache = GridCache::build(&doc.grid);
         let doc_grid_for_selection = doc.grid.clone();
 
-        Self {
+        let mut app = Self {
             doc,
             cache,
             doc_rev: 0,
@@ -231,6 +231,54 @@ impl GridMarkApp {
             pending_action: None,
             allow_close: false,
             show_shortcuts_help: false,
+        };
+
+        if let Some(path) = initial_path
+            && path.exists()
+        {
+            app.open_initial_path(&cc.egui_ctx, path);
+        }
+        app
+    }
+
+    /// コマンドライン引数で渡されたファイル（JSON・レシピ・画像）を起動時に開く。
+    fn open_initial_path(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match ext.as_str() {
+            "png" | "jpg" | "jpeg" | "webp" | "bmp" => {
+                self.load_underlay_path(ctx, &path);
+            }
+            "json" | "txt" | "md" => {
+                if let Ok(text) = std::fs::read_to_string(&path) {
+                    let is_recipe = serde_json::from_str::<serde_json::Value>(&text)
+                        .ok()
+                        .is_some_and(|v| v.is_array() || v.get("ops").is_some());
+                    if is_recipe {
+                        match self.apply_recipe_text(&text, true) {
+                            Ok(_) => {
+                                self.status_message = Some(format!(
+                                    "起動引数のレシピを適用しました: {}",
+                                    path.file_name()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or("recipe.json")
+                                ));
+                            }
+                            Err(e) => {
+                                self.status_message = Some(format!("レシピ適用エラー: {e}"));
+                            }
+                        }
+                    } else {
+                        self.open_path(path);
+                    }
+                }
+            }
+            _ => {
+                self.open_path(path);
+            }
         }
     }
 
