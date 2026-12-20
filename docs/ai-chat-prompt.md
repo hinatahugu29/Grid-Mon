@@ -90,6 +90,15 @@ Grid-Mon は、四角・六角形・放射などのグリッドのマスを塗�
 
 `transparent`、`white`、`black`
 
+### 仕上がり・書き出し設定（`export`、任意）
+
+角丸・面取り・セル間の隙間などもレシピに含められます（例: `"export": {"corner": 0.35, "corner_style": "round", "corner_target": "outer", "gap": 0.05}`）。
+- `corner`: 角丸・フィレット半径（セル一辺に対する倍率、0〜4.0）
+- `corner_style`: `round`（真円角丸） / `chamfer`（斜め面取り）
+- `corner_target`: `both`（すべて） / `outer`（外角のみ） / `inner`（内角のみ）
+- `gap`: セル間の隙間（0〜0.4）
+- `trim` / `padding`: 塗った範囲に合わせてトリム（`padding` は 0〜0.5）
+
 ## 操作（`ops`）
 
 塗る操作には共通で `"color": "#rrggbb"`（その操作だけの色）と `"erase": true`（消す）を付けられます。
@@ -113,6 +122,7 @@ Grid-Mon は、四角・六角形・放射などのグリッドのマスを塗�
 | `add_layer` | `name` | レイヤーを追加してそこに描く（最大 3 枚） |
 | `select_layer` | `index` | 描くレイヤーを選ぶ（0 が一番下） |
 | `layer_visible` | `index`、`visible` | レイヤーの表示を切り替える |
+| `export` | `corner`、`corner_style`、`corner_target`、`gap`、`trim`、`padding`、`merge_same_color`、`layer_groups` | 書き出し・角丸設定を変える |
 
 `region` は `[x0, y0, x1, y1]`（0〜1 の割合）です。
 

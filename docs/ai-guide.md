@@ -31,8 +31,9 @@ Grid-Mon は、幾何学的なグリッドのマスを塗ってロゴやマー�
 }
 ```
 
-`grid`、`symmetry`、`background`、`color` は省略できます（`grid` の `type` と `density` はどちらか片方だけでも構いません）。省略した項目は元の文書の設定のままになります
+`grid`、`symmetry`、`background`、`color`、`export` は省略できます（`grid` の `type` と `density` はどちらか片方だけでも構いません）。省略した項目は元の文書の設定のままになります
 （新しい文書なら四角・密度 8・対称なし・透明・色 `#111827`）。`ops` の配列だけを書いた JSON も受け付けます。
+`export` には `corner`（角丸・フィレット半径、0〜4.0 セル分）、`corner_style`（`round` / `chamfer`）、`corner_target`（`both` / `outer` / `inner`）、`gap`（0〜0.4）、`trim`、`padding`（0〜0.5）、`merge_same_color`、`layer_groups` を指定できます（`ops` 内の `"op": "export"` でも可）。
 `ops` は必須です。綴り間違いなどの知らない項目は無視し、そのことを警告で知らせるので、警告が出たら書き方を見直してください。
 
 ### グリッドの種類（`type`）
@@ -219,29 +220,32 @@ Grid-Mon は、幾何学的なグリッドのマスを塗ってロゴやマー�
 grid-mon-cli apply recipe.json -o logo.json --png logo.png   # レシピから作る
 grid-mon-cli apply more.json --base logo.json -o logo.json    # 既存のファイルに描き足す
 grid-mon-cli inspect logo.json                                # 要約と文字の図
-grid-mon-cli render logo.json --svg logo.svg --trim           # 書き出し
-grid-mon-cli render logo.json --png logo.png --size 2048       # PNG の一辺を指定
-grid-mon-cli trace art.png --type square --density 128 -o art.json --png out.png  # 画像をトレース
+grid-mon-cli render logo.json --svg logo.svg --trim --corner 0.35 --corner-style round  # フィレット付き書き出し
+grid-mon-cli render logo.json --png logo.png --size 2048 --gap 0.08 --layer-groups      # 隙間・サイズ指定
+grid-mon-cli render logo.json --favicon-dir dist_icons        # favicon.ico + 各サイズ PNG 一式
+grid-mon-cli trace art.webp --type square --density 128 -o art.json --png out.png  # 画像をトレース（PNG/JPEG/WebP/BMP）
 grid-mon-cli guide                                            # このガイド
 ```
 
 `apply` に `--strict` を付けると、警告（読めない色・範囲外の座標など）があれば終了コード 2 で終わります。
 `apply` と `inspect` の `--text-size N` で文字の図の大きさ（4〜96、0 で表示しない）を変えられます。
+書き出しオプション（`--corner` / `--corner-style` / `--corner-target` / `--gap` / `--trim` / `--padding` / `--no-merge` / `--layer-groups`）は、省略時は文書内の `export` 設定を引き継ぎ、指定した項目だけ上書きします。
 
 ### MCP サーバー
 
 `grid-mon-cli mcp` を MCP クライアントに登録すると、次のツールを使えます。
 
 `get_guide`、`new_document`、`open_document`、`apply_recipe`、`trace_image`、`render_preview`、
-`describe`、`undo`、`save_document`、`export`
+`describe`、`undo`、`redo`、`save_document`、`export`
 
 サーバーは「作業中の文書」を 1 つ持ちます。`apply_recipe` は差分として描き足すので、
-少しずつ適用して `render_preview` で確かめながら進められます。
+少しずつ適用して `render_preview`（`corner` / `corner_style` / `corner_target` / `gap` / `trim` 等も指定可）で確かめながら進められます。
+`export` では `format` に `svg` / `png` / `favicon`（ディレクトリ出力）を指定できます。
 
 ## 9. 画像からトレースする（`trace_image` / `grid-mon-cli trace`）
 
-画像（PNG / JPEG。画像生成 AI の絵など）を、今のグリッドのマスの色に落とし込みます。
-各マスの範囲の色を平均し、指定した色数に減色して塗ります。画像は縦横比を保ってキャンバスの中央に合わせます。
+画像（PNG / JPEG / WebP / BMP。画像生成 AI の絵など）を、今のグリッドのマスの色に落とし込みます。
+各マスの範囲から Oklab 知覚色空間で代表色を選び、指定した色数に減色して塗ります。画像は縦横比を保ってキャンバスの中央に合わせます。
 
 | MCP の引数 | CLI のオプション | 内容 |
 |---|---|---|
