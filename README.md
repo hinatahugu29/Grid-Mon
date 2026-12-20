@@ -213,7 +213,7 @@ AI が「描く → 画像で確かめる → 直す」を繰り返して図を�
 Claude Code への登録例（パスはビルドした場所に合わせてください）:
 
 ```powershell
-claude mcp add grid-mon -- E:\path\to\Gridder\target\release\grid-mon-cli.exe mcp
+claude mcp add grid-mon -- E:\path\to\Grid-Mon\target\release\grid-mon-cli.exe mcp
 ```
 
 Claude Desktop の設定ファイル（`claude_desktop_config.json`）の例:
@@ -222,7 +222,7 @@ Claude Desktop の設定ファイル（`claude_desktop_config.json`）の例:
 {
   "mcpServers": {
     "grid-mon": {
-      "command": "E:\\path\\to\\Gridder\\target\\release\\grid-mon-cli.exe",
+      "command": "E:\\path\\to\\Grid-Mon\\target\\release\\grid-mon-cli.exe",
       "args": ["mcp"]
     }
   }

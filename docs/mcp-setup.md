@@ -30,7 +30,7 @@ AI が Grid-Mon の図を作る・画像を取り込む・プレビューで確�
    （配布パッケージなら、例えば `C:\Tools\Grid-Mon\grid-mon-cli.exe`）。
 
    ```text
-   E:\path\to\Gridder\target\release\grid-mon-cli.exe
+   E:\path\to\Grid-Mon\target\release\grid-mon-cli.exe
    ```
 
    `target\release` から別の場所（例: `C:\Tools\grid-mon-cli.exe`）へコピーして使っても構いません。
@@ -40,7 +40,7 @@ AI が Grid-Mon の図を作る・画像を取り込む・プレビューで確�
 3. 動くか確かめます。使い方が表示されれば準備完了です。
 
    ```powershell
-   E:\path\to\Gridder\target\release\grid-mon-cli.exe help
+   E:\path\to\Grid-Mon\target\release\grid-mon-cli.exe help
    ```
 
 MCP サーバーとしての起動コマンドは、どのクライアントでも共通で **`grid-mon-cli.exe mcp`** です
@@ -56,7 +56,7 @@ JSON の中では Windows のパスの `\` を **`\\` と 2 つ重ねて**書き
 ターミナルで次を実行します。`--` の後ろが起動コマンドです。
 
 ```powershell
-claude mcp add --scope user grid-mon -- E:\path\to\Gridder\target\release\grid-mon-cli.exe mcp
+claude mcp add --scope user grid-mon -- E:\path\to\Grid-Mon\target\release\grid-mon-cli.exe mcp
 ```
 
 - `--scope user` はどのフォルダーで起動しても使える登録です。省くと、今いるフォルダーだけで使える登録になります。
@@ -71,7 +71,7 @@ claude mcp add --scope user grid-mon -- E:\path\to\Gridder\target\release\grid-m
 {
   "mcpServers": {
     "grid-mon": {
-      "command": "E:\\path\\to\\Gridder\\target\\release\\grid-mon-cli.exe",
+      "command": "E:\\path\\to\\Grid-Mon\\target\\release\\grid-mon-cli.exe",
       "args": ["mcp"]
     }
   }
@@ -90,7 +90,7 @@ claude mcp add --scope user grid-mon -- E:\path\to\Gridder\target\release\grid-m
 {
   "mcpServers": {
     "grid-mon": {
-      "command": "E:\\path\\to\\Gridder\\target\\release\\grid-mon-cli.exe",
+      "command": "E:\\path\\to\\Grid-Mon\\target\\release\\grid-mon-cli.exe",
       "args": ["mcp"]
     }
   }
@@ -108,7 +108,7 @@ Cursor の設定画面の MCP の欄で、`grid-mon` が有効になっている
   "servers": {
     "grid-mon": {
       "type": "stdio",
-      "command": "E:\\path\\to\\Gridder\\target\\release\\grid-mon-cli.exe",
+      "command": "E:\\path\\to\\Grid-Mon\\target\\release\\grid-mon-cli.exe",
       "args": ["mcp"]
     }
   }
@@ -124,14 +124,14 @@ Cursor の設定画面の MCP の欄で、`grid-mon` が有効になっている
 
 ```toml
 [mcp_servers.grid-mon]
-command = 'E:\path\to\Gridder\target\release\grid-mon-cli.exe'
+command = 'E:\path\to\Grid-Mon\target\release\grid-mon-cli.exe'
 args = ["mcp"]
 ```
 
 コマンドで登録することもできます。
 
 ```powershell
-codex mcp add grid-mon -- E:\path\to\Gridder\target\release\grid-mon-cli.exe mcp
+codex mcp add grid-mon -- E:\path\to\Grid-Mon\target\release\grid-mon-cli.exe mcp
 ```
 
 ### Gemini CLI
@@ -142,7 +142,7 @@ codex mcp add grid-mon -- E:\path\to\Gridder\target\release\grid-mon-cli.exe mcp
 {
   "mcpServers": {
     "grid-mon": {
-      "command": "E:\\path\\to\\Gridder\\target\\release\\grid-mon-cli.exe",
+      "command": "E:\\path\\to\\Grid-Mon\\target\\release\\grid-mon-cli.exe",
       "args": ["mcp"]
     }
   }
@@ -174,7 +174,7 @@ AI クライアントを起動し直してから、チャットで次のよう�
 `{"jsonrpc":"2.0","id":1,"result":{...}}` と `{"jsonrpc":"2.0","id":2,"result":{"tools":[...]}}` の 2 行が返れば正常です。
 
 ```powershell
-'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}', '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | E:\path\to\Gridder\target\release\grid-mon-cli.exe mcp
+'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}', '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | E:\path\to\Grid-Mon\target\release\grid-mon-cli.exe mcp
 ```
 
 ### 頼み方の例

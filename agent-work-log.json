@@ -923,5 +923,26 @@
     "uploaded_images": [],
     "notes": "docs/ai-guide.md と docs/ai-chat-prompt.md はそれぞれ grid-mon-cli と grid-mon に include_str! で埋め込まれているため、再ビルドでアプリ・MCP の両方に即時反映された。",
     "artifacts": []
+  },
+  {
+    "timestamp": "2026-12-20T20:46:00+09:00",
+    "user_request_summary": "README の MCP 登録例パスに残っていた Gridder 表記を、公開リポジトリ名に合わせて Grid-Mon へ揃える指摘。",
+    "task_summary": "README.md（2箇所）および docs/mcp-setup.md（10箇所）の MCP 登録例パスに残っていた旧フォルダー名 Gridder をすべて Grid-Mon に統一し、コミット・Push した。",
+    "ai_interpretation": "つまり、公開リポジトリ名が Grid-Mon であるため、ドキュメント内のサンプルパスにローカル作業フォルダー名（Gridder）が残っていると読者が混乱するため、全ドキュメントのサンプルパスを Grid-Mon に統一してほしいということですね。",
+    "status": "completed",
+    "duration_minutes": 1,
+    "files_changed": [
+      "README.md",
+      "docs/mcp-setup.md",
+      "agent-work-log.json"
+    ],
+    "executed_actions": [
+      "README.md および docs/*.md から Gridder 表記を全件検索（計 12 箇所検出）",
+      "README.md（2箇所）と docs/mcp-setup.md（10箇所）のサンプルパスを Grid-Mon に置換",
+      "agent-work-log.json を更新し、コミットおよび git push origin main を実行"
+    ],
+    "uploaded_images": [],
+    "notes": "README.md だけでなく docs/mcp-setup.md にも同じ旧パスが残っていたため併せて一括修正した。",
+    "artifacts": []
   }
 ]
