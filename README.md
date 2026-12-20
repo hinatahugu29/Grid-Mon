@@ -40,6 +40,9 @@ Cargo ワークスペースによるコアと UI の 2 クレート分離構成�
 
 - `crates/gridmark-core`: 幾何計算・グリッド生成・隣接グラフ・文書状態・SVG/PNG 書き出し（GUI 非依存）
 - `crates/gridmark-app`: egui デスクトップ UI（バイナリ名: `grid-mon`）
+- `crates/gridmark-cli`: AI・スクリプト向けのコマンドラインツールと MCP サーバー（バイナリ名: `grid-mon-cli`）
+- `docs/ai-guide.md`: レシピ（操作スクリプト）の書き方をまとめた AI 向けの説明書
+- `examples/recipes/`: レシピの作例
 
 ## ビルドと実行
 
@@ -52,12 +55,83 @@ cargo test --workspace
 # 静的解析（Clippy）
 cargo clippy --workspace --all-targets
 
-# リリースビルド（target/release/grid-mon.exe を生成）
+# リリースビルド（target/release/grid-mon.exe と grid-mon-cli.exe を生成）
 cargo build --release
 
 # アプリの起動
-cargo run --release
+cargo run --release -p gridmark-app
 ```
+
+## AI・スクリプトから使う
+
+Grid-Mon の図は、**レシピ**（JSON の操作スクリプト）からも作れます。座標は描画領域に対する
+0〜1 の割合で指定するので、グリッドの種類や密度に関係なく同じレシピを使えます。
+書き方は [docs/ai-guide.md](docs/ai-guide.md)（`grid-mon-cli guide` でも表示）にまとめています。
+
+```json
+{
+  "grid": {"type": "square", "density": 10},
+  "symmetry": "horizontal",
+  "color": "#1e3a8a",
+  "ops": [
+    {"op": "rect", "from": [0.15, 0.05], "to": [0.5, 0.6]},
+    {"op": "ellipse", "from": [0.15, 0.3], "to": [0.85, 0.95]},
+    {"op": "text", "legend": {"#": "#facc15"}, "rows": [".##.", "####", ".##."], "region": [0.3, 0.3, 0.7, 0.6]}
+  ]
+}
+```
+
+主な操作: `point`（太さ指定可）/ `line` / `rect` / `ellipse` / `circle` / `bucket` / `text`（文字で描く図）/
+`replace_color` / `clear` / `transform`（反転・回転・移動）/ `grid` / `symmetry` / `background` / レイヤー操作
+
+### コマンドライン（`grid-mon-cli`）
+
+```powershell
+# レシピから作って、保存ファイルと PNG を書き出す（保存ファイルは Grid-Mon アプリで開ける）
+grid-mon-cli apply examples/recipes/shield.json -o shield.json --png shield.png
+
+# 既存の保存ファイルに描き足す
+grid-mon-cli apply more.json --base shield.json -o shield.json
+
+# 要約と文字の図を表示（画像を見られない AI でも結果を確かめられる）
+grid-mon-cli inspect shield.json
+
+# SVG / PNG に書き出す
+grid-mon-cli render shield.json --svg shield.svg --trim
+```
+
+### MCP サーバー
+
+`grid-mon-cli mcp` で MCP サーバーとして起動します。Claude Desktop や Claude Code などの MCP クライアントから、
+`get_guide` / `new_document` / `open_document` / `apply_recipe` / `render_preview`（プレビュー画像を返す）/
+`describe` / `undo` / `save_document` / `export` を使えます。AI が「描く → 画像で確かめる → 直す」を
+繰り返して図を作り、最後に保存ファイルを人がアプリで仕上げる、という使い方を想定しています。
+
+Claude Code への登録例（パスはビルドした場所に合わせてください）:
+
+```powershell
+claude mcp add grid-mon -- E:\path\to\Gridder\target\release\grid-mon-cli.exe mcp
+```
+
+Claude Desktop の設定ファイル（`claude_desktop_config.json`）の例:
+
+```json
+{
+  "mcpServers": {
+    "grid-mon": {
+      "command": "E:\\path\\to\\Gridder\\target\\release\\grid-mon-cli.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### 今後の構想（未実装）
+
+- **アプリとの連携**: アプリで開いているファイルが外部（CLI・MCP）で書き換えられたら自動で読み込み直す（Undo で戻せる形で）。
+  AI の作業をアプリでリアルタイムに見ながら、最後は人が手で仕上げられるようにする。
+- **アプリ内の「文章で指示」欄**: アプリから Claude API を呼び、文章の指示からレシピを作らせて適用する。
+  API キーの管理と利用料金がかかるため、必要になった段階で検討する。
 
 ## 操作方法・ショートカット
 

@@ -1,0 +1,9 @@
+{
+  "grid": {"type": "polar", "density": 12},
+  "symmetry": "rotate8",
+  "background": "black",
+  "ops": [
+    {"op": "circle", "center": [0.5, 0.5], "radius": 0.2, "color": "#f97316"},
+    {"op": "line", "points": [[0.534, 0.242], [0.56, 0.044]], "color": "#fbbf24"}
+  ]
+}

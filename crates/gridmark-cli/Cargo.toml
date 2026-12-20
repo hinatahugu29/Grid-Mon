@@ -1,0 +1,14 @@
+[package]
+name = "gridmark-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "grid-mon-cli"
+path = "src/main.rs"
+
+[dependencies]
+gridmark-core = { path = "../gridmark-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

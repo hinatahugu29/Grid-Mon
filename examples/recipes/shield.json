@@ -1,0 +1,11 @@
+{
+  "grid": {"type": "square", "density": 12},
+  "symmetry": "horizontal",
+  "color": "#1e3a8a",
+  "ops": [
+    {"op": "rect", "from": [0.17, 0.08], "to": [0.5, 0.6]},
+    {"op": "ellipse", "from": [0.17, 0.3], "to": [0.83, 0.92]},
+    {"op": "rect", "from": [0.42, 0.25], "to": [0.5, 0.75], "color": "#facc15"},
+    {"op": "rect", "from": [0.25, 0.4], "to": [0.5, 0.5], "color": "#facc15"}
+  ]
+}

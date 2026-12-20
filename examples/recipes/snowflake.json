@@ -1,0 +1,10 @@
+{
+  "grid": {"type": "hex", "density": 16},
+  "symmetry": "kaleido6",
+  "color": "#38bdf8",
+  "ops": [
+    {"op": "line", "points": [[0.5, 0.5], [0.5, 0.08]]},
+    {"op": "line", "points": [[0.5, 0.3], [0.6, 0.2]]},
+    {"op": "circle", "center": [0.5, 0.5], "radius": 0.06, "color": "#0ea5e9"}
+  ]
+}

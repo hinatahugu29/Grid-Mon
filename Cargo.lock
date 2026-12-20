@@ -1362,6 +1362,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gridmark-cli"
+version = "0.1.0"
+dependencies = [
+ "gridmark-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "gridmark-core"
 version = "0.1.0"
 dependencies = [

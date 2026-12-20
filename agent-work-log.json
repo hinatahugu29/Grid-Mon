@@ -349,5 +349,36 @@
       "テスト 3 件追加（計 38 件通過）、clippy 警告なし"
     ],
     "notes": "UI 操作の目視確認は未実施。Shift+クリックは既存のスポイトと衝突するため、つながりの操作は Ctrl+クリックにした。"
+  },
+  {
+    "timestamp": "2026-12-20T18:30:00+09:00",
+    "user_request_summary": "AI から操作・作図しやすい仕組みの案のうち、操作スクリプト・文字描画・CLI・AI 向け説明書・MCP サーバーまでを段階的に実装し、アプリ連携とアプリ内の文章指示は将来構想として記録してほしいという依頼。",
+    "task_summary": "core に操作スクリプト（レシピ、0〜1 の割合座標）と文字描画・要約を追加し、grid-mon-cli（apply / render / inspect / guide / mcp）と stdio の MCP サーバー、docs/ai-guide.md と作例を作成。",
+    "status": "completed",
+    "files_changed": [
+      "crates/gridmark-core/src/script.rs",
+      "crates/gridmark-core/src/lib.rs",
+      "crates/gridmark-core/tests/script.rs",
+      "crates/gridmark-cli/Cargo.toml",
+      "crates/gridmark-cli/src/main.rs",
+      "crates/gridmark-cli/src/common.rs",
+      "crates/gridmark-cli/src/mcp.rs",
+      "Cargo.toml",
+      "Cargo.lock",
+      "docs/ai-guide.md",
+      "examples/recipes/shield.json",
+      "examples/recipes/snowflake.json",
+      "examples/recipes/sun.json",
+      "README.md",
+      "agent-work-log.json"
+    ],
+    "executed_actions": [
+      "レシピの op 17 種（図形・文字描画・変換・グリッド・対称・レイヤー）を実装。問題のある op は警告にして処理を続ける",
+      "要約（使用色・塗り範囲・レイヤー）と文字の図で、画像を見られない AI でも結果を確認できるようにした",
+      "MCP サーバーは依存を増やさず JSON-RPC を自前実装（ツール 9 種、プレビュー画像を Base64 で返却）",
+      "作例 3 件を実際に PNG に書き出して目視し、放射グリッドの線の向きと雪の結晶の密度を修正",
+      "MCP を標準入出力で initialize → tools/list → apply_recipe → render_preview まで確認"
+    ],
+    "notes": "アプリとの自動再読み込み連携、アプリ内の文章指示（Claude API）は README の『今後の構想』に記録のみ。MCP は実際の Claude Desktop / Claude Code への登録までは未確認。"
   }
 ]

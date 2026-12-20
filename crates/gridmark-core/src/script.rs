@@ -1,0 +1,831 @@
+//! AI やスクリプトから図を組み立てるための「操作スクリプト（レシピ）」。
+//!
+//! 座標はすべて **描画領域に対する 0〜1 の割合**（左上が `[0, 0]`、右下が `[1, 1]`）で指定する。
+//! グリッドの種類や密度に依存しないため、同じレシピを別のグリッドにもそのまま適用できる。
+//! 塗る操作は文書の対称モードに従う。
+
+use std::collections::{BTreeMap, HashMap};
+
+use serde::{Deserialize, Serialize};
+
+use crate::brush::{MAX_BRUSH_SIZE, MIN_BRUSH_SIZE, brush_cells};
+use crate::document::{Background, Document, Fills, Symmetry, flood_fill, symmetry_points};
+use crate::geometry::{Point, SpatialIndex, build_adjacency, polygon_centroid};
+use crate::grids::{Cell, GridParams, GridType, generate_cells};
+use crate::selection::{
+    SelectionTransform, select_in_rect, transform_selection, typical_cell_size,
+};
+use crate::shapes::{ShapeKind, shape_cell_indices};
+use crate::{CANVAS_SIZE, DRAW_MIN, DRAW_SIZE, document::MAX_LAYERS};
+
+/// 色が指定されていないときに使う色。
+pub const DEFAULT_COLOR: &str = "#111827";
+
+/// 0〜1 の割合で表した点 `[x, y]`。
+pub type NPoint = [f64; 2];
+
+/// 操作スクリプト全体。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Recipe {
+    /// 最初に設定するグリッド（省略時は元の文書のまま）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<GridParams>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symmetry: Option<Symmetry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Background>,
+    /// 最初の描画色。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub ops: Vec<Op>,
+}
+
+impl Recipe {
+    /// JSON からレシピを読む。`ops` の配列だけを書いた JSON も受け付ける。
+    pub fn from_json_str(json: &str) -> Result<Self, String> {
+        let value: serde_json::Value =
+            serde_json::from_str(json).map_err(|e| format!("JSON として読めません: {e}"))?;
+        Self::from_value(value)
+    }
+
+    /// JSON 値からレシピを読む。`ops` の配列だけでもよい。
+    pub fn from_value(value: serde_json::Value) -> Result<Self, String> {
+        let value = if value.is_array() {
+            serde_json::json!({ "ops": value })
+        } else {
+            value
+        };
+        serde_json::from_value(value).map_err(|e| format!("レシピの書式が正しくありません: {e}"))
+    }
+}
+
+/// 塗り方の共通指定。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Paint {
+    /// この操作だけで使う色（省略時は現在の色）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// true なら塗る代わりに消す。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub erase: bool,
+}
+
+/// 選択範囲の変換。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransformAction {
+    FlipH,
+    FlipV,
+    RotateCw,
+    RotateCcw,
+    /// `dx`, `dy`（0〜1 の割合）だけ移動する。
+    Move,
+}
+
+/// 1 つの操作。JSON では `{"op": "rect", ...}` の形で書く。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Op {
+    /// グリッドを変更する。`carry`（既定 true）なら今の絵を新しいグリッドへ写す。
+    Grid {
+        #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+        grid_type: Option<GridType>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        density: Option<u32>,
+        #[serde(default = "default_true")]
+        carry: bool,
+    },
+    Symmetry {
+        mode: Symmetry,
+    },
+    Background {
+        value: Background,
+    },
+    /// 以降の描画色を設定する。
+    Color {
+        value: String,
+    },
+    /// 1 点を塗る（`size` はブラシの太さ 1〜5）。
+    Point {
+        at: NPoint,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u8>,
+        #[serde(flatten)]
+        paint: Paint,
+    },
+    /// 折れ線（2 点以上）を塗る。
+    Line {
+        points: Vec<NPoint>,
+        #[serde(flatten)]
+        paint: Paint,
+    },
+    /// 2 点を対角とする矩形を塗りつぶす。
+    Rect {
+        from: NPoint,
+        to: NPoint,
+        #[serde(flatten)]
+        paint: Paint,
+    },
+    /// 2 点を対角とする矩形に内接する楕円を塗りつぶす。
+    Ellipse {
+        from: NPoint,
+        to: NPoint,
+        #[serde(flatten)]
+        paint: Paint,
+    },
+    /// 中心と半径（描画領域の一辺に対する割合）で円を塗りつぶす。
+    Circle {
+        center: NPoint,
+        radius: f64,
+        #[serde(flatten)]
+        paint: Paint,
+    },
+    /// 同じ状態でつながったセルを塗りつぶす（バケツ）。
+    Bucket {
+        at: NPoint,
+        #[serde(flatten)]
+        paint: Paint,
+    },
+    /// 文字で描いた図を塗る。`legend` は文字→色（`"erase"` で消去）。
+    /// `.` と空白は「何もしない」。`region` は `[x0, y0, x1, y1]`（既定は全体）。
+    Text {
+        rows: Vec<String>,
+        #[serde(default)]
+        legend: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        region: Option<[f64; 4]>,
+    },
+    /// 色を一括で置き換える（編集中のレイヤー）。
+    ReplaceColor {
+        from: String,
+        to: String,
+    },
+    /// 編集中のレイヤーの、今のグリッドの塗りをすべて消す。
+    Clear,
+    /// `region` 内のセルを反転・回転・移動する。`copy` なら元を残す。
+    Transform {
+        region: [f64; 4],
+        action: TransformAction,
+        #[serde(default)]
+        dx: f64,
+        #[serde(default)]
+        dy: f64,
+        #[serde(default)]
+        copy: bool,
+    },
+    /// 編集中のレイヤーの上にレイヤーを追加して、そこを編集対象にする（最大 3 枚）。
+    AddLayer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// 編集するレイヤーを選ぶ（0 が一番下）。
+    SelectLayer {
+        index: usize,
+    },
+    /// レイヤーの表示・非表示を切り替える。
+    LayerVisible {
+        index: usize,
+        visible: bool,
+    },
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Op {
+    /// 報告用の操作名。
+    pub fn name(&self) -> &'static str {
+        match self {
+            Op::Grid { .. } => "grid",
+            Op::Symmetry { .. } => "symmetry",
+            Op::Background { .. } => "background",
+            Op::Color { .. } => "color",
+            Op::Point { .. } => "point",
+            Op::Line { .. } => "line",
+            Op::Rect { .. } => "rect",
+            Op::Ellipse { .. } => "ellipse",
+            Op::Circle { .. } => "circle",
+            Op::Bucket { .. } => "bucket",
+            Op::Text { .. } => "text",
+            Op::ReplaceColor { .. } => "replace_color",
+            Op::Clear => "clear",
+            Op::Transform { .. } => "transform",
+            Op::AddLayer { .. } => "add_layer",
+            Op::SelectLayer { .. } => "select_layer",
+            Op::LayerVisible { .. } => "layer_visible",
+        }
+    }
+}
+
+/// グリッドから作るセル・検索用データ一式。
+pub struct GridContext {
+    pub params: GridParams,
+    pub cells: Vec<Cell>,
+    pub spatial: SpatialIndex,
+    pub adjacency: Vec<Vec<usize>>,
+    pub cell_size: f64,
+}
+
+impl GridContext {
+    pub fn new(params: &GridParams) -> Self {
+        let cells = generate_cells(params);
+        let grid_dim = if cells.len() > 1000 { 32 } else { 16 };
+        let spatial = SpatialIndex::build(&cells, CANVAS_SIZE, CANVAS_SIZE, grid_dim);
+        let adjacency = build_adjacency(&cells);
+        let cell_size = typical_cell_size(&cells);
+        Self {
+            params: params.clone(),
+            cells,
+            spatial,
+            adjacency,
+            cell_size,
+        }
+    }
+}
+
+/// 適用結果の報告。
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ApplyReport {
+    /// 実行した操作の数。
+    pub ops_applied: usize,
+    /// 塗り・消去で状態が変わったセルの延べ数。
+    pub cells_changed: usize,
+    /// 問題のあった操作の説明（その操作は可能な範囲で実行またはスキップされる）。
+    pub warnings: Vec<String>,
+}
+
+/// 0〜1 の割合を論理座標へ変換する。
+pub fn to_canvas(p: NPoint) -> Point {
+    [DRAW_MIN + p[0] * DRAW_SIZE, DRAW_MIN + p[1] * DRAW_SIZE]
+}
+
+/// 論理座標を 0〜1 の割合へ変換する。
+pub fn to_normalized(p: Point) -> NPoint {
+    [(p[0] - DRAW_MIN) / DRAW_SIZE, (p[1] - DRAW_MIN) / DRAW_SIZE]
+}
+
+/// `#rgb` / `#rrggbb`（`#` は省略可）を `#rrggbb` の小文字へ正規化する。
+pub fn normalize_color(s: &str) -> Option<String> {
+    let h = s.trim().trim_start_matches('#');
+    if !h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    match h.len() {
+        6 => Some(format!("#{}", h.to_ascii_lowercase())),
+        3 => {
+            let expanded: String = h.chars().flat_map(|c| [c, c]).collect();
+            Some(format!("#{}", expanded.to_ascii_lowercase()))
+        }
+        _ => None,
+    }
+}
+
+/// レシピを文書に適用する。
+///
+/// 書式の誤り（未知の操作など）は JSON の読み込み時に検出される。ここでの問題
+/// （不正な色、範囲外の点、存在しないレイヤーなど）は警告として報告し、処理は続ける。
+pub fn apply_recipe(doc: &mut Document, recipe: &Recipe) -> ApplyReport {
+    let mut report = ApplyReport::default();
+    let mut ctx = GridContext::new(&doc.grid);
+    let mut color = DEFAULT_COLOR.to_string();
+
+    let mut head: Vec<Op> = Vec::new();
+    if let Some(g) = &recipe.grid {
+        head.push(Op::Grid {
+            grid_type: Some(g.grid_type),
+            density: Some(g.density),
+            carry: true,
+        });
+    }
+    if let Some(mode) = recipe.symmetry {
+        head.push(Op::Symmetry { mode });
+    }
+    if let Some(value) = recipe.background {
+        head.push(Op::Background { value });
+    }
+    if let Some(c) = &recipe.color {
+        head.push(Op::Color { value: c.clone() });
+    }
+
+    for (i, op) in head.iter().chain(recipe.ops.iter()).enumerate() {
+        let label = if i < head.len() {
+            format!("初期設定 {}", op.name())
+        } else {
+            format!("ops[{}] {}", i - head.len(), op.name())
+        };
+        let before = doc.fills.clone();
+        if let Err(msg) = apply_op(doc, &mut ctx, &mut color, op) {
+            report.warnings.push(format!("{label}: {msg}"));
+        }
+        report.cells_changed += count_changes(&before, &doc.fills);
+        if i >= head.len() {
+            report.ops_applied += 1;
+        }
+    }
+    report
+}
+
+fn count_changes(a: &Fills, b: &Fills) -> usize {
+    let changed_or_removed = a.iter().filter(|(k, v)| b.get(*k) != Some(*v)).count();
+    let added = b.keys().filter(|k| !a.contains_key(*k)).count();
+    changed_or_removed + added
+}
+
+fn resolve_paint(paint: &Paint, current: &str) -> Result<Option<String>, String> {
+    if paint.erase {
+        return Ok(None);
+    }
+    match &paint.color {
+        Some(c) => normalize_color(c)
+            .map(Some)
+            .ok_or_else(|| format!("色 \"{c}\" を読めません（#rrggbb 形式で指定）")),
+        None => Ok(Some(current.to_string())),
+    }
+}
+
+fn write_cells(fills: &mut Fills, cells: &[Cell], indices: &[usize], color: Option<&str>) {
+    for &idx in indices {
+        let id = &cells[idx].id;
+        match color {
+            Some(c) => {
+                fills.insert(id.clone(), c.to_string());
+            }
+            None => {
+                fills.remove(id);
+            }
+        }
+    }
+}
+
+fn check_point(p: NPoint) -> Result<(), String> {
+    if p.iter().all(|v| v.is_finite() && (-0.5..=1.5).contains(v)) {
+        Ok(())
+    } else {
+        Err(format!("座標 {p:?} が範囲外です（0〜1 の割合で指定）"))
+    }
+}
+
+fn apply_op(
+    doc: &mut Document,
+    ctx: &mut GridContext,
+    color: &mut String,
+    op: &Op,
+) -> Result<(), String> {
+    match op {
+        Op::Grid {
+            grid_type,
+            density,
+            carry,
+        } => {
+            let mut params = doc.grid.clone();
+            if let Some(t) = grid_type {
+                params.grid_type = *t;
+            }
+            if let Some(d) = density {
+                params.density = *d;
+            }
+            let clamped = params.clamped_density();
+            let note = (clamped != params.density).then(|| {
+                format!(
+                    "密度 {} は範囲外のため {} にしました（{}〜{}）",
+                    params.density,
+                    clamped,
+                    GridParams::MIN_DENSITY,
+                    GridParams::MAX_DENSITY
+                )
+            });
+            params.density = clamped;
+            if params != doc.grid {
+                let next = GridContext::new(&params);
+                if *carry {
+                    let base = doc.clone();
+                    doc.remap_layers_from(&base, &ctx.cells, &next.cells);
+                }
+                doc.grid = params;
+                *ctx = next;
+            }
+            note.map_or(Ok(()), Err)
+        }
+        Op::Symmetry { mode } => {
+            doc.symmetry = *mode;
+            Ok(())
+        }
+        Op::Background { value } => {
+            doc.background = *value;
+            Ok(())
+        }
+        Op::Color { value } => {
+            *color = normalize_color(value)
+                .ok_or_else(|| format!("色 \"{value}\" を読めません（#rrggbb 形式で指定）"))?;
+            Ok(())
+        }
+        Op::Point { at, size, paint } => {
+            check_point(*at)?;
+            let c = resolve_paint(paint, color)?;
+            let size = size.unwrap_or(1).clamp(MIN_BRUSH_SIZE, MAX_BRUSH_SIZE);
+            let mut hit = false;
+            for sp in symmetry_points(to_canvas(*at), doc.symmetry) {
+                let idx = brush_cells(
+                    sp,
+                    size,
+                    ctx.cell_size,
+                    &ctx.cells,
+                    &ctx.spatial,
+                    &ctx.adjacency,
+                );
+                hit |= !idx.is_empty();
+                write_cells(&mut doc.fills, &ctx.cells, &idx, c.as_deref());
+            }
+            if hit {
+                Ok(())
+            } else {
+                Err(format!("点 {at:?} にセルがありません"))
+            }
+        }
+        Op::Line { points, paint } => {
+            if points.len() < 2 {
+                return Err("points には 2 点以上が必要です".into());
+            }
+            points.iter().try_for_each(|p| check_point(*p))?;
+            let c = resolve_paint(paint, color)?;
+            for w in points.windows(2) {
+                let idx = shape_cell_indices(
+                    ShapeKind::Line,
+                    to_canvas(w[0]),
+                    to_canvas(w[1]),
+                    &ctx.cells,
+                    &ctx.spatial,
+                    doc.symmetry,
+                );
+                write_cells(&mut doc.fills, &ctx.cells, &idx, c.as_deref());
+            }
+            Ok(())
+        }
+        Op::Rect { from, to, paint } | Op::Ellipse { from, to, paint } => {
+            check_point(*from)?;
+            check_point(*to)?;
+            let kind = if matches!(op, Op::Rect { .. }) {
+                ShapeKind::Rect
+            } else {
+                ShapeKind::Ellipse
+            };
+            let c = resolve_paint(paint, color)?;
+            let idx = shape_cell_indices(
+                kind,
+                to_canvas(*from),
+                to_canvas(*to),
+                &ctx.cells,
+                &ctx.spatial,
+                doc.symmetry,
+            );
+            write_cells(&mut doc.fills, &ctx.cells, &idx, c.as_deref());
+            if idx.is_empty() {
+                Err("範囲に重心が入るセルがありません（範囲を広げてください）".into())
+            } else {
+                Ok(())
+            }
+        }
+        Op::Circle {
+            center,
+            radius,
+            paint,
+        } => {
+            check_point(*center)?;
+            if !(radius.is_finite() && *radius > 0.0) {
+                return Err("radius は正の数で指定してください".into());
+            }
+            let c = resolve_paint(paint, color)?;
+            let a = to_canvas([center[0] - radius, center[1] - radius]);
+            let b = to_canvas([center[0] + radius, center[1] + radius]);
+            let idx = shape_cell_indices(
+                ShapeKind::Ellipse,
+                a,
+                b,
+                &ctx.cells,
+                &ctx.spatial,
+                doc.symmetry,
+            );
+            write_cells(&mut doc.fills, &ctx.cells, &idx, c.as_deref());
+            if idx.is_empty() {
+                Err("円に重心が入るセルがありません（半径を大きくしてください）".into())
+            } else {
+                Ok(())
+            }
+        }
+        Op::Bucket { at, paint } => {
+            check_point(*at)?;
+            let c = resolve_paint(paint, color)?;
+            let mut hit = false;
+            for sp in symmetry_points(to_canvas(*at), doc.symmetry) {
+                if let Some(idx) = ctx.spatial.hit_test(sp, &ctx.cells) {
+                    hit = true;
+                    flood_fill(
+                        &ctx.cells,
+                        &ctx.adjacency,
+                        &mut doc.fills,
+                        idx,
+                        c.as_deref(),
+                    );
+                }
+            }
+            if hit {
+                Ok(())
+            } else {
+                Err(format!("点 {at:?} にセルがありません"))
+            }
+        }
+        Op::Text {
+            rows,
+            legend,
+            region,
+        } => apply_text(
+            doc,
+            ctx,
+            color,
+            rows,
+            legend,
+            region.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+        ),
+        Op::ReplaceColor { from, to } => {
+            let f = normalize_color(from).ok_or_else(|| format!("色 \"{from}\" を読めません"))?;
+            let t = normalize_color(to).ok_or_else(|| format!("色 \"{to}\" を読めません"))?;
+            if doc.replace_color_in_grid(&ctx.cells, &f, &t) == 0 && f != t {
+                return Err(format!("{f} は使われていません"));
+            }
+            Ok(())
+        }
+        Op::Clear => {
+            doc.clear_current_grid_fills();
+            Ok(())
+        }
+        Op::Transform {
+            region,
+            action,
+            dx,
+            dy,
+            copy,
+        } => {
+            let a = to_canvas([region[0], region[1]]);
+            let b = to_canvas([region[2], region[3]]);
+            let selection = select_in_rect(&ctx.cells, &ctx.spatial, a, b);
+            if selection.is_empty() {
+                return Err("region に入るセルがありません".into());
+            }
+            let tf = match action {
+                TransformAction::FlipH => SelectionTransform::FlipHorizontal,
+                TransformAction::FlipV => SelectionTransform::FlipVertical,
+                TransformAction::RotateCw => SelectionTransform::RotateCw,
+                TransformAction::RotateCcw => SelectionTransform::RotateCcw,
+                TransformAction::Move => {
+                    SelectionTransform::Translate(dx * DRAW_SIZE, dy * DRAW_SIZE)
+                }
+            };
+            let (fills, _) =
+                transform_selection(&ctx.cells, &ctx.spatial, &doc.fills, &selection, tf, *copy);
+            doc.fills = fills;
+            Ok(())
+        }
+        Op::AddLayer { name } => {
+            if !doc.add_layer() {
+                return Err(format!("レイヤーは最大 {MAX_LAYERS} 枚です"));
+            }
+            if let Some(n) = name {
+                let i = doc.active_layer;
+                doc.layers[i].name = n.clone();
+            }
+            Ok(())
+        }
+        Op::SelectLayer { index } => {
+            if *index >= doc.layer_count() {
+                return Err(format!(
+                    "レイヤー {index} はありません（0〜{}）",
+                    doc.layer_count() - 1
+                ));
+            }
+            doc.select_layer(*index);
+            Ok(())
+        }
+        Op::LayerVisible { index, visible } => {
+            if *index >= doc.layer_count() {
+                return Err(format!("レイヤー {index} はありません"));
+            }
+            doc.set_layer_visible(*index, *visible);
+            Ok(())
+        }
+    }
+}
+
+fn apply_text(
+    doc: &mut Document,
+    ctx: &GridContext,
+    color: &str,
+    rows: &[String],
+    legend: &BTreeMap<String, String>,
+    region: [f64; 4],
+) -> Result<(), String> {
+    let grid: Vec<Vec<char>> = rows.iter().map(|r| r.chars().collect()).collect();
+    let n_rows = grid.len();
+    let n_cols = grid.iter().map(Vec::len).max().unwrap_or(0);
+    if n_rows == 0 || n_cols == 0 {
+        return Err("rows が空です".into());
+    }
+    // 文字 → 色（None は消去）
+    let mut map: HashMap<char, Option<String>> = HashMap::new();
+    let mut problems: Vec<String> = Vec::new();
+    for (k, v) in legend {
+        let mut chars = k.chars();
+        let (Some(ch), None) = (chars.next(), chars.next()) else {
+            problems.push(format!("legend のキー \"{k}\" は 1 文字にしてください"));
+            continue;
+        };
+        let value = v.trim();
+        if value.eq_ignore_ascii_case("erase") || value.is_empty() {
+            map.insert(ch, None);
+        } else if let Some(c) = normalize_color(value) {
+            map.insert(ch, Some(c));
+        } else {
+            problems.push(format!("legend の色 \"{v}\" を読めません"));
+        }
+    }
+
+    let [x0, y0, x1, y1] = region;
+    let (w, h) = (x1 - x0, y1 - y0);
+    let mut unknown: Vec<char> = Vec::new();
+    for (r, line) in grid.iter().enumerate() {
+        for (c, ch) in line.iter().enumerate() {
+            if matches!(ch, '.' | ' ' | '　') {
+                continue;
+            }
+            let target = match map.get(ch) {
+                Some(t) => t.clone(),
+                // 凡例にない文字は現在の色で塗る
+                None => {
+                    if !unknown.contains(ch) {
+                        unknown.push(*ch);
+                    }
+                    Some(color.to_string())
+                }
+            };
+            let p = [
+                x0 + (c as f64 + 0.5) / n_cols as f64 * w,
+                y0 + (r as f64 + 0.5) / n_rows as f64 * h,
+            ];
+            for sp in symmetry_points(to_canvas(p), doc.symmetry) {
+                if let Some(idx) = ctx.spatial.hit_test(sp, &ctx.cells) {
+                    write_cells(&mut doc.fills, &ctx.cells, &[idx], target.as_deref());
+                }
+            }
+        }
+    }
+    if !unknown.is_empty() {
+        let list: String = unknown.iter().collect();
+        problems.push(format!(
+            "legend にない文字 \"{list}\" は現在の色 {color} で塗りました"
+        ));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(" / "))
+    }
+}
+
+/// 表示中の絵を文字の図にする（`.` は未塗り、色ごとに a, b, c… を割り当てる）。
+///
+/// 各文字は描画領域を `cols` × `rows` に分けた区画の中心点のセルの色を表す。
+/// 四角グリッドで `cols = rows = 密度` にすると 1 文字 = 1 マスになる。
+pub fn render_text(
+    doc: &Document,
+    ctx: &GridContext,
+    cols: usize,
+    rows: usize,
+) -> (Vec<String>, BTreeMap<char, String>) {
+    let fills = doc.visible_fills();
+    let mut legend: BTreeMap<char, String> = BTreeMap::new();
+    let mut by_color: HashMap<String, char> = HashMap::new();
+    let symbols: Vec<char> = ('a'..='z').chain('A'..='Z').chain('0'..='9').collect();
+    let mut out = Vec::with_capacity(rows);
+    for r in 0..rows {
+        let mut line = String::with_capacity(cols);
+        for c in 0..cols {
+            let p = to_canvas([
+                (c as f64 + 0.5) / cols as f64,
+                (r as f64 + 0.5) / rows as f64,
+            ]);
+            let ch = ctx
+                .spatial
+                .hit_test(p, &ctx.cells)
+                .and_then(|i| fills.get(&ctx.cells[i].id))
+                .map(|hex| {
+                    let hex = hex.to_ascii_lowercase();
+                    if let Some(ch) = by_color.get(&hex) {
+                        return *ch;
+                    }
+                    let ch = symbols.get(by_color.len()).copied().unwrap_or('#');
+                    by_color.insert(hex.clone(), ch);
+                    legend.insert(ch, hex);
+                    ch
+                })
+                .unwrap_or('.');
+            line.push(ch);
+        }
+        out.push(line);
+    }
+    (out, legend)
+}
+
+/// 文書の状態を AI が読みやすい文章で要約する。
+pub fn describe_document(doc: &Document, ctx: &GridContext) -> String {
+    use std::fmt::Write;
+    let mut s = String::new();
+    let fills = doc.visible_fills();
+    let filled: Vec<&Cell> = ctx
+        .cells
+        .iter()
+        .filter(|c| fills.contains_key(&c.id))
+        .collect();
+    let _ = writeln!(
+        s,
+        "グリッド: {} / 密度 {} / セル数 {}",
+        serde_plain(&doc.grid.grid_type),
+        doc.grid.density,
+        ctx.cells.len()
+    );
+    let _ = writeln!(
+        s,
+        "対称: {} / 背景: {}",
+        serde_plain(&doc.symmetry),
+        serde_plain(&doc.background)
+    );
+    let _ = writeln!(
+        s,
+        "塗られたセル（表示中のレイヤーの合成）: {}",
+        filled.len()
+    );
+
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for c in &filled {
+        if let Some(hex) = fills.get(&c.id) {
+            *counts.entry(hex.to_ascii_lowercase()).or_default() += 1;
+        }
+    }
+    if !counts.is_empty() {
+        let mut list: Vec<_> = counts.into_iter().collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let parts: Vec<String> = list.iter().map(|(c, n)| format!("{c}×{n}")).collect();
+        let _ = writeln!(s, "使用色: {}", parts.join(", "));
+
+        let (mut min, mut max) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for c in &filled {
+            let p = to_normalized(polygon_centroid(&c.points));
+            for k in 0..2 {
+                min[k] = min[k].min(p[k]);
+                max[k] = max[k].max(p[k]);
+            }
+        }
+        let _ = writeln!(
+            s,
+            "塗りの範囲（セル重心, 0〜1）: x {:.2}〜{:.2}, y {:.2}〜{:.2}",
+            min[0], max[0], min[1], max[1]
+        );
+    }
+
+    let count = doc.layer_count();
+    if count > 1 {
+        let _ = writeln!(s, "レイヤー（0 が一番下）:");
+        for i in 0..count {
+            let layer = &doc.layers[i];
+            let n = ctx
+                .cells
+                .iter()
+                .filter(|c| doc.layer_fills(i).contains_key(&c.id))
+                .count();
+            let _ = writeln!(
+                s,
+                "  [{i}] {}{}{} — {n} セル",
+                layer.name,
+                if layer.visible { "" } else { "（非表示）" },
+                if i == doc.active_layer {
+                    "（編集中）"
+                } else {
+                    ""
+                },
+            );
+        }
+    }
+    let _ = writeln!(
+        s,
+        "代表的なセルの一辺（0〜1）: {:.3}",
+        ctx.cell_size / DRAW_SIZE
+    );
+    s
+}
+
+fn serde_plain<T: Serialize>(v: &T) -> String {
+    serde_json::to_value(v)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}

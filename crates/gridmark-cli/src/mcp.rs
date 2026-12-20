@@ -1,0 +1,454 @@
+//! MCP（Model Context Protocol）サーバー。標準入出力で 1 行 1 メッセージの JSON-RPC 2.0 を話す。
+//!
+//! AI クライアント（Claude Desktop / Claude Code など）から、文書の作成・レシピの適用・
+//! プレビュー画像の取得・保存を行える。サーバーは 1 つの「作業中の文書」を持ち、
+//! レシピを適用するたびに Undo 用の履歴を積む。
+//!
+//! 標準出力はプロトコル専用のため、ログは標準エラーへ出す。
+
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+
+use gridmark_core::document::{Background, Document, Symmetry};
+use gridmark_core::grids::{GridParams, GridType};
+use gridmark_core::script::{Recipe, apply_recipe};
+use serde_json::{Value, json};
+
+use crate::common::{
+    ExportSettings, GUIDE, base64, export_png, export_svg, render_png, report_text, summary,
+};
+
+const SUPPORTED_PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const MAX_UNDO: usize = 50;
+const DEFAULT_PREVIEW_SIZE: u32 = 512;
+
+const INSTRUCTIONS: &str = "Grid-Mon はグリッドのマスを塗ってロゴを作るツールです。\
+最初に get_guide でレシピ（操作スクリプト）の書き方を読んでください。\
+座標は描画領域に対する 0〜1 の割合です。apply_recipe で描き、render_preview で画像を見て確認・修正し、\
+save_document で Grid-Mon アプリで開ける保存ファイルに書き出します。";
+
+struct Session {
+    doc: Document,
+    path: Option<PathBuf>,
+    undo: Vec<Document>,
+}
+
+impl Session {
+    fn push_undo(&mut self) {
+        self.undo.push(self.doc.clone());
+        if self.undo.len() > MAX_UNDO {
+            self.undo.remove(0);
+        }
+    }
+}
+
+/// サーバーを起動し、標準入力が閉じるまで処理する。
+pub fn serve() {
+    let mut session = Session {
+        doc: Document::default(),
+        path: None,
+        undo: Vec::new(),
+    };
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let response = match serde_json::from_str::<Value>(&line) {
+            Ok(msg) => handle_message(&mut session, &msg),
+            Err(e) => Some(error_response(
+                Value::Null,
+                -32700,
+                &format!("parse error: {e}"),
+            )),
+        };
+        if let Some(resp) = response {
+            let _ = writeln!(stdout, "{resp}");
+            let _ = stdout.flush();
+        }
+    }
+}
+
+fn error_response(id: Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+/// 1 つのメッセージを処理する。通知（id なし）には応答しない。
+fn handle_message(session: &mut Session, msg: &Value) -> Option<Value> {
+    if let Some(batch) = msg.as_array() {
+        let out: Vec<Value> = batch
+            .iter()
+            .filter_map(|m| handle_message(session, m))
+            .collect();
+        return (!out.is_empty()).then_some(Value::Array(out));
+    }
+    let id = msg.get("id").cloned()?;
+    let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+    let result = match method {
+        "initialize" => {
+            let requested = params
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or(SUPPORTED_PROTOCOLS[0]);
+            let version = SUPPORTED_PROTOCOLS
+                .iter()
+                .find(|v| **v == requested)
+                .copied()
+                .unwrap_or(SUPPORTED_PROTOCOLS[0]);
+            json!({
+                "protocolVersion": version,
+                "capabilities": {"tools": {"listChanged": false}},
+                "serverInfo": {"name": "grid-mon", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": INSTRUCTIONS,
+            })
+        }
+        "ping" => json!({}),
+        "tools/list" => json!({"tools": tool_list()}),
+        "tools/call" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            match call_tool(session, name, &args) {
+                Ok(content) => json!({"content": content, "isError": false}),
+                Err(msg) => json!({"content": [text(&msg)], "isError": true}),
+            }
+        }
+        "resources/list" => json!({"resources": []}),
+        "prompts/list" => json!({"prompts": []}),
+        _ => {
+            return Some(error_response(
+                id,
+                -32601,
+                &format!("method not found: {method}"),
+            ));
+        }
+    };
+    Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+}
+
+fn text(s: &str) -> Value {
+    json!({"type": "text", "text": s})
+}
+
+fn enum_values<T: serde::Serialize>(all: &[T]) -> Vec<Value> {
+    all.iter()
+        .filter_map(|v| serde_json::to_value(v).ok())
+        .collect()
+}
+
+fn tool_list() -> Value {
+    let grid_types = enum_values(&GridType::ALL);
+    let symmetries = enum_values(&Symmetry::ALL);
+    let backgrounds = enum_values(&Background::ALL);
+    json!([
+        {
+            "name": "get_guide",
+            "description": "レシピ（操作スクリプト）の書き方・座標の考え方・作例をまとめた説明書を返す。最初に一度読むこと。",
+            "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "new_document",
+            "description": "作業中の文書を新しくする（Undo で戻せる）。",
+            "inputSchema": {"type": "object", "properties": {
+                "grid_type": {"type": "string", "enum": grid_types, "description": "グリッドの種類（既定 square）"},
+                "density": {"type": "integer", "minimum": GridParams::MIN_DENSITY, "maximum": GridParams::MAX_DENSITY, "description": "密度（既定 8）"},
+                "symmetry": {"type": "string", "enum": symmetries},
+                "background": {"type": "string", "enum": backgrounds}
+            }}
+        },
+        {
+            "name": "open_document",
+            "description": "Grid-Mon の保存ファイル（JSON）を開いて作業中の文書にする。",
+            "inputSchema": {"type": "object", "properties": {
+                "path": {"type": "string"}
+            }, "required": ["path"]}
+        },
+        {
+            "name": "apply_recipe",
+            "description": "作業中の文書にレシピを適用する。引数はレシピそのもの（ops は必須、grid / symmetry / background / color は任意）。結果の要約と文字の図を返す。preview を true にするとプレビュー画像も返す。",
+            "inputSchema": {"type": "object", "properties": {
+                "ops": {"type": "array", "items": {"type": "object"}, "description": "操作の配列。各要素は {\"op\": \"rect\", ...} の形。書き方は get_guide を参照"},
+                "grid": {"type": "object", "properties": {"type": {"type": "string", "enum": grid_types}, "density": {"type": "integer"}}},
+                "symmetry": {"type": "string", "enum": symmetries},
+                "background": {"type": "string", "enum": backgrounds},
+                "color": {"type": "string", "description": "最初の描画色 #rrggbb"},
+                "preview": {"type": "boolean", "description": "true ならプレビュー画像も返す"}
+            }, "required": ["ops"]}
+        },
+        {
+            "name": "render_preview",
+            "description": "作業中の文書のプレビュー画像（PNG）と要約を返す。",
+            "inputSchema": {"type": "object", "properties": {
+                "size": {"type": "integer", "minimum": 64, "maximum": 2048, "description": "一辺のピクセル数（既定 512）"},
+                "trim": {"type": "boolean", "description": "塗った範囲に合わせて切り抜く"}
+            }}
+        },
+        {
+            "name": "describe",
+            "description": "作業中の文書の要約（グリッド・対称・使用色・塗りの範囲・レイヤー）と文字の図を返す。",
+            "inputSchema": {"type": "object", "properties": {
+                "text_size": {"type": "integer", "description": "文字の図の一辺の文字数（0 で既定）"}
+            }}
+        },
+        {
+            "name": "undo",
+            "description": "直前の new_document / open_document / apply_recipe を取り消す。",
+            "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "save_document",
+            "description": "作業中の文書を Grid-Mon アプリで開ける保存ファイル（JSON）に書き出す。path を省略すると前回のパスに保存する。",
+            "inputSchema": {"type": "object", "properties": {
+                "path": {"type": "string"}
+            }}
+        },
+        {
+            "name": "export",
+            "description": "作業中の文書を SVG または PNG に書き出す。",
+            "inputSchema": {"type": "object", "properties": {
+                "path": {"type": "string"},
+                "format": {"type": "string", "enum": ["svg", "png"], "description": "省略時は拡張子から判断"},
+                "size": {"type": "integer", "description": "PNG の一辺のピクセル数（既定 1024）"},
+                "trim": {"type": "boolean"}
+            }, "required": ["path"]}
+        }
+    ])
+}
+
+fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(Value::as_str)
+}
+
+fn parse_enum<T: serde::de::DeserializeOwned>(
+    args: &Value,
+    key: &str,
+) -> Result<Option<T>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => serde_json::from_value(v.clone())
+            .map(Some)
+            .map_err(|_| format!("{key} の値 {v} は使えません")),
+    }
+}
+
+fn preview_content(session: &Session, size: u32, trim: bool) -> Result<Vec<Value>, String> {
+    let png = render_png(&session.doc, ExportSettings { size, trim })?;
+    Ok(vec![
+        json!({"type": "image", "data": base64(&png), "mimeType": "image/png"}),
+        text(&summary(&session.doc, 0)),
+    ])
+}
+
+fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Value>, String> {
+    match name {
+        "get_guide" => Ok(vec![text(GUIDE)]),
+        "new_document" => {
+            let mut doc = Document::default();
+            if let Some(t) = parse_enum::<GridType>(args, "grid_type")? {
+                doc.grid.grid_type = t;
+            }
+            if let Some(d) = args.get("density").and_then(Value::as_u64) {
+                doc.grid.density =
+                    (d as u32).clamp(GridParams::MIN_DENSITY, GridParams::MAX_DENSITY);
+            }
+            if let Some(s) = parse_enum::<Symmetry>(args, "symmetry")? {
+                doc.symmetry = s;
+            }
+            if let Some(b) = parse_enum::<Background>(args, "background")? {
+                doc.background = b;
+            }
+            session.push_undo();
+            session.doc = doc;
+            session.path = None;
+            Ok(vec![text(&format!(
+                "新しい文書を作りました。\n\n{}",
+                summary(&session.doc, 0)
+            ))])
+        }
+        "open_document" => {
+            let path = PathBuf::from(arg_str(args, "path").ok_or("path が必要です")?);
+            let doc = Document::load_from_file(&path)?;
+            session.push_undo();
+            session.doc = doc;
+            session.path = Some(path.clone());
+            Ok(vec![text(&format!(
+                "{} を開きました。\n\n{}",
+                path.display(),
+                summary(&session.doc, 0)
+            ))])
+        }
+        "apply_recipe" => {
+            let mut value = args.clone();
+            let preview = value
+                .as_object_mut()
+                .and_then(|o| o.remove("preview"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let recipe = Recipe::from_value(value)?;
+            let before = session.doc.clone();
+            let report = apply_recipe(&mut session.doc, &recipe);
+            if session.doc != before {
+                session.undo.push(before);
+                if session.undo.len() > MAX_UNDO {
+                    session.undo.remove(0);
+                }
+            }
+            let body = format!("{}\n{}", report_text(&report), summary(&session.doc, 0));
+            let mut content = vec![text(&body)];
+            if preview {
+                let png = render_png(
+                    &session.doc,
+                    ExportSettings {
+                        size: DEFAULT_PREVIEW_SIZE,
+                        trim: false,
+                    },
+                )?;
+                content
+                    .push(json!({"type": "image", "data": base64(&png), "mimeType": "image/png"}));
+            }
+            Ok(content)
+        }
+        "render_preview" => {
+            let size = args
+                .get("size")
+                .and_then(Value::as_u64)
+                .map_or(DEFAULT_PREVIEW_SIZE, |s| (s as u32).clamp(64, 2048));
+            let trim = args.get("trim").and_then(Value::as_bool).unwrap_or(false);
+            preview_content(session, size, trim)
+        }
+        "describe" => {
+            let n = args.get("text_size").and_then(Value::as_u64).unwrap_or(0) as usize;
+            Ok(vec![text(&summary(&session.doc, n))])
+        }
+        "undo" => match session.undo.pop() {
+            Some(prev) => {
+                session.doc = prev;
+                Ok(vec![text(&format!(
+                    "1 つ前の状態に戻しました。\n\n{}",
+                    summary(&session.doc, 0)
+                ))])
+            }
+            None => Err("取り消せる操作がありません".into()),
+        },
+        "save_document" => {
+            let path = match arg_str(args, "path") {
+                Some(p) => PathBuf::from(p),
+                None => session
+                    .path
+                    .clone()
+                    .ok_or("path を指定してください（まだ保存先がありません）")?,
+            };
+            session.doc.save_to_file(&path)?;
+            session.path = Some(path.clone());
+            Ok(vec![text(&format!("保存しました: {}", path.display()))])
+        }
+        "export" => {
+            let path = PathBuf::from(arg_str(args, "path").ok_or("path が必要です")?);
+            let format = arg_str(args, "format")
+                .map(str::to_ascii_lowercase)
+                .or_else(|| {
+                    path.extension()
+                        .and_then(|e| e.to_str())
+                        .map(str::to_ascii_lowercase)
+                })
+                .ok_or("format（svg / png）を指定してください")?;
+            let settings = ExportSettings {
+                size: args
+                    .get("size")
+                    .and_then(Value::as_u64)
+                    .map_or(1024, |s| (s as u32).clamp(16, 8192)),
+                trim: args.get("trim").and_then(Value::as_bool).unwrap_or(false),
+            };
+            match format.as_str() {
+                "svg" => export_svg(&session.doc, &path, settings)?,
+                "png" => export_png(&session.doc, &path, settings)?,
+                other => return Err(format!("format {other} には対応していません（svg / png）")),
+            }
+            Ok(vec![text(&format!("書き出しました: {}", path.display()))])
+        }
+        other => Err(format!("不明なツール: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(session: &mut Session, id: i64, method: &str, params: Value) -> Value {
+        handle_message(
+            session,
+            &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+        )
+        .expect("response")
+    }
+
+    #[test]
+    fn handshake_list_and_apply() {
+        let mut s = Session {
+            doc: Document::default(),
+            path: None,
+            undo: Vec::new(),
+        };
+        let init = call(
+            &mut s,
+            1,
+            "initialize",
+            json!({"protocolVersion": "2025-03-26"}),
+        );
+        assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+        assert!(
+            handle_message(
+                &mut s,
+                &json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            )
+            .is_none()
+        );
+
+        let list = call(&mut s, 2, "tools/list", json!({}));
+        let names: Vec<&str> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"apply_recipe") && names.contains(&"render_preview"));
+
+        let applied = call(
+            &mut s,
+            3,
+            "tools/call",
+            json!({"name": "apply_recipe", "arguments": {
+                "color": "#ff0000",
+                "ops": [{"op": "rect", "from": [0, 0], "to": [0.5, 0.5]}],
+                "preview": true
+            }}),
+        );
+        assert_eq!(applied["result"]["isError"], false);
+        let content = applied["result"]["content"].as_array().unwrap();
+        assert!(content[0]["text"].as_str().unwrap().contains("#ff0000"));
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(s.doc.fills.len(), 16);
+
+        let undone = call(
+            &mut s,
+            4,
+            "tools/call",
+            json!({"name": "undo", "arguments": {}}),
+        );
+        assert_eq!(undone["result"]["isError"], false);
+        assert!(s.doc.fills.is_empty());
+
+        let bad = call(
+            &mut s,
+            5,
+            "tools/call",
+            json!({"name": "apply_recipe", "arguments": {"ops": [{"op": "nope"}]}}),
+        );
+        assert_eq!(bad["result"]["isError"], true);
+
+        let missing = call(&mut s, 6, "no/such", json!({}));
+        assert_eq!(missing["error"]["code"], -32601);
+    }
+}

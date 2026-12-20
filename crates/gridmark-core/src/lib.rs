@@ -8,6 +8,7 @@ pub mod export_png;
 pub mod export_svg;
 pub mod geometry;
 pub mod grids;
+pub mod script;
 pub mod selection;
 pub mod shapes;
 

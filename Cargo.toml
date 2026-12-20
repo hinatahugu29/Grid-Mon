@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/gridmark-core",
     "crates/gridmark-app",
+    "crates/gridmark-cli",
 ]
 
 [workspace.package]
