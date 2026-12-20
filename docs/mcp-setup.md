@@ -18,13 +18,16 @@ AI が Grid-Mon の図を作る・画像を取り込む・プレビューで確�
 
 ## 1. 準備
 
-1. リリースビルドを作ります（Rust が必要です）。
+1. `grid-mon-cli.exe` を用意します。
+   - **配布パッケージ（zip）を受け取った場合**: 展開したフォルダーにある `grid-mon-cli.exe` を使います。ビルドは不要です。
+   - **ソースから使う場合**: リリースビルドを作ります（Rust が必要です）。
 
-   ```powershell
-   cargo build --release
-   ```
+     ```powershell
+     cargo build --release
+     ```
 
-2. 実行ファイルの**絶対パス**を控えます。以下の例では次のパスとします。自分の場所に置き換えてください。
+2. 実行ファイルの**絶対パス**を控えます。以下の例では次のパスとします。自分の場所に置き換えてください
+   （配布パッケージなら、例えば `C:\Tools\Grid-Mon\grid-mon-cli.exe`）。
 
    ```text
    E:\path\to\Gridder\target\release\grid-mon-cli.exe

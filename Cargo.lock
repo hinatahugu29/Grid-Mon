@@ -1351,7 +1351,7 @@ dependencies = [
 
 [[package]]
 name = "gridmark-app"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "eframe",
  "gridmark-core",
@@ -1363,7 +1363,7 @@ dependencies = [
 
 [[package]]
 name = "gridmark-cli"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "gridmark-core",
  "image",
@@ -1373,7 +1373,7 @@ dependencies = [
 
 [[package]]
 name = "gridmark-core"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "i_overlay",
  "serde",

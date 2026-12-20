@@ -1,6 +1,43 @@
 # Grid-Mon
 
 幾何学的なグリッドのセルを塗っていくことで、ロゴマークやアイコン・紋章を試作できる、完全ローカル動作の高速デスクトップアプリです。
+AI（チャット AI・MCP 対応の AI・画像生成 AI）と組み合わせて図を作ることもできます。
+
+現在の版: 1.2.0（`grid-mon-cli --version` で確認できます）
+
+## はじめかた
+
+**動作環境**: Windows 10 / 11（64 ビット）。開発と動作確認は Windows で行っています
+（コードは macOS・Linux 向けにもビルドできる構成ですが、動作は確認していません）。
+
+### 配布パッケージを使う（ビルド不要）
+
+配布用の zip（`Grid-Mon-<版>-windows-x64.zip`）を受け取った場合は、展開して次を使います。インストールは不要です。
+
+| ファイル | 内容 |
+|---|---|
+| `grid-mon.exe` | アプリ本体（ダブルクリックで起動） |
+| `grid-mon-cli.exe` | コマンドラインツール・MCP サーバー（AI と組み合わせるとき） |
+| `README.md`、`docs\` | この説明と、AI 向け・MCP 接続の手順書 |
+| `examples\recipes\` | レシピの作例 |
+
+設定と自動保存は `%APPDATA%\Grid-Mon\` に保存されます。削除するときは展開したフォルダーとこのフォルダーを消すだけです。
+
+配布パッケージは、ソースから `scripts\package.ps1` で作れます（下記「ビルドと実行」）。
+
+### ソースからビルドする
+
+[Rust](https://www.rust-lang.org/ja/tools/install)（Edition 2024 対応の版）を入れてから、下記「ビルドと実行」の手順でビルドします。
+
+### ドキュメント一覧
+
+| 文書 | 読む人 | 内容 |
+|---|---|---|
+| この README | 使う人・開発する人 | 機能、ビルド、AI との組み合わせ方の概要、ショートカット |
+| [docs/mcp-setup.md](docs/mcp-setup.md) | AI につなぐ人 | Claude Code・Claude Desktop・Cursor・VS Code・Codex CLI・Gemini CLI への MCP 登録手順と、うまくいかないときの対処 |
+| [docs/ai-chat-prompt.md](docs/ai-chat-prompt.md) | チャット AI | そのまま貼り付けて渡す説明書。AI がレシピ（JSON）を返すようになる（アプリの「説明書をコピー」と同じ中身） |
+| [docs/ai-guide.md](docs/ai-guide.md) | MCP・CLI を使う AI | レシピの書き方・画像トレースの詳しい説明書（MCP の `get_guide`、`grid-mon-cli guide` と同じ中身） |
+| [examples/recipes/](examples/recipes/) | 人・AI | レシピの作例（アプリのギャラリーにも入っている） |
 
 ## 主な特徴
 
@@ -71,9 +108,22 @@ cargo build --release
 
 # アプリの起動
 cargo run --release -p gridmark-app
+
+# 配布パッケージ（dist\Grid-Mon-<版>-windows-x64.zip）を作る（リリースビルド・テストも行う）
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 ```
 
 ## AI・スクリプトから使う
+
+使う AI や目的に合わせて、次の 3 通りから選びます。
+
+| 使い方 | 向いている場面 | 必要なもの | 手順 |
+|---|---|---|---|
+| チャット AI に説明書を渡す | ブラウザの ChatGPT・Claude・Gemini など、MCP を使えない AI | アプリだけ | [チャット AI と組み合わせる](#チャット-ai-と組み合わせるコマンド不要) |
+| MCP でつなぐ | Claude Code・Claude Desktop・Cursor・VS Code など、MCP 対応の AI。AI が描く → 画像で確かめる → 直す、を自分で繰り返せる | `grid-mon-cli.exe` | [docs/mcp-setup.md](docs/mcp-setup.md) |
+| コマンドライン | スクリプトでの一括処理、ターミナルを使える AI エージェント | `grid-mon-cli.exe` | [コマンドライン](#コマンドラインgrid-mon-cli) |
+
+画像生成 AI の絵を取り込むときは、どの方法でも[画像のトレース](#画像生成-ai-と組み合わせるモザイク画トレース)を使えます。
 
 Grid-Mon の図は、**レシピ**（JSON の操作スクリプト）からも作れます。座標は描画領域に対する
 0〜1 の割合で指定するので、グリッドの種類や密度に関係なく同じレシピを使えます。
@@ -211,6 +261,10 @@ Claude Desktop の設定ファイル（`claude_desktop_config.json`）の例:
 - `Ctrl + E`: SVG 書き出し
 - `Ctrl + Shift + C`: SVG をクリップボードへコピー
 - `F1` / `?`: アプリ内でショートカット一覧を表示
+
+## ライセンス
+
+MIT ライセンス（`Cargo.toml` の宣言による）。
 
 ## クレジット・主な依存ライブラリ
 

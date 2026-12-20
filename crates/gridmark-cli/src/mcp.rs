@@ -171,7 +171,7 @@ fn tool_list() -> Value {
         },
         {
             "name": "apply_recipe",
-            "description": "作業中の文書にレシピを適用する。引数はレシピそのもの（ops は必須、grid / symmetry / background / color は任意）。結果の要約と文字の図を返す。preview を true にするとプレビュー画像も返す。",
+            "description": "作業中の文書にレシピを適用する（差分として描き足す。Undo で戻せる）。引数はレシピそのもの（ops は必須、grid / symmetry / background / color は任意）。座標は描画領域に対する 0〜1 の割合（左上 [0,0]、右下 [1,1]）。主な op: rect {from,to}、ellipse {from,to}、circle {center,radius}、line {points}、point {at,size}、bucket {at}、text {rows,legend,region}、erase は各 op に \"erase\": true。どの op にも color（#rrggbb）を付けられる。詳しくは get_guide。結果の要約と文字の図を返し、警告があれば書き方を見直す。preview を true にするとプレビュー画像も返す。",
             "inputSchema": {"type": "object", "properties": {
                 "ops": {"type": "array", "items": {"type": "object"}, "description": "操作の配列。各要素は {\"op\": \"rect\", ...} の形。書き方は get_guide を参照"},
                 "grid": {"type": "object", "properties": {"type": {"type": "string", "enum": grid_types}, "density": {"type": "integer"}}},

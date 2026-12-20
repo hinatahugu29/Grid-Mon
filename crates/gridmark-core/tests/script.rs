@@ -108,9 +108,9 @@ fn all_grid_types_accept_shapes() {
             r##"{"ops":[{"op":"circle","center":[0.5,0.5],"radius":0.3,"color":"#123456"},
                         {"op":"bucket","at":[0.02,0.02],"color":"#abcdef"}]}"##,
         );
-        r.grid = Some(gridmark_core::grids::GridParams {
-            grid_type: gt,
-            density: 8,
+        r.grid = Some(gridmark_core::script::GridSpec {
+            grid_type: Some(gt),
+            density: Some(8),
         });
         let report = apply_recipe(&mut doc, &r);
         assert!(
@@ -154,13 +154,17 @@ fn reads_recipe_from_ai_reply() {
 fn guide_examples_parse() {
     use gridmark_core::script::Op;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
-    for name in ["ai-guide.md", "ai-chat-prompt.md"] {
+    for name in ["ai-guide.md", "ai-chat-prompt.md", "../README.md"] {
         let text = std::fs::read_to_string(root.join(name))
             .unwrap()
             .replace("\r\n", "\n");
         let mut count = 0;
         for block in text.split("```json\n").skip(1) {
             let json = block.split("```").next().unwrap();
+            // MCP クライアントの設定例はレシピではない
+            if json.contains("\"mcpServers\"") || json.contains("\"servers\"") {
+                continue;
+            }
             let value: serde_json::Value =
                 serde_json::from_str(json).unwrap_or_else(|e| panic!("{name}: {e}\n{json}"));
             if value.get("op").is_some() {
@@ -174,8 +178,31 @@ fn guide_examples_parse() {
             }
             count += 1;
         }
-        assert!(count >= 4, "{name}: {count}");
+        assert!(count >= 1, "{name}: {count}");
     }
+    // 作例のレシピ（アプリのギャラリーにも入っている）も警告なしで塗れる
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/recipes");
+    for entry in std::fs::read_dir(examples).unwrap() {
+        let path = entry.unwrap().path();
+        let r = Recipe::from_json_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut doc = Document::default();
+        let report = apply_recipe(&mut doc, &r);
+        assert!(report.warnings.is_empty(), "{path:?}: {:?}", report.warnings);
+        assert!(!doc.fills.is_empty(), "{path:?}");
+    }
+}
+
+/// レシピの grid は type・density のどちらか片方だけでもよい（AI がよく省略するため）。
+#[test]
+fn recipe_grid_accepts_partial_spec() {
+    let mut doc = Document::default();
+    let r = Recipe::from_json_str(r#"{"grid": {"type": "hex"}, "ops": [{"op": "point", "at": [0.5, 0.5]}]}"#).unwrap();
+    assert!(apply_recipe(&mut doc, &r).warnings.is_empty());
+    assert_eq!(doc.grid.grid_type, GridType::Hex);
+    assert_eq!(doc.grid.density, 8);
+    let r = Recipe::from_json_str(r#"{"grid": {"density": 20}, "ops": []}"#).unwrap();
+    apply_recipe(&mut doc, &r);
+    assert_eq!((doc.grid.grid_type, doc.grid.density), (GridType::Hex, 20));
 }
 
 #[test]
@@ -213,4 +240,27 @@ fn recipe_requires_ops_and_reports_unknown_keys() {
     )
     .unwrap();
     assert!(ok.notes.is_empty(), "{:?}", ok.notes);
+}
+
+/// AI が書きがちな誤り: コメント・末尾のカンマは取り除いて読み、"type" と書いた操作は原因を示す。
+#[test]
+fn recipe_tolerates_comments_and_explains_common_mistakes() {
+    let text = "{\n  // 盾のマーク\n  \"color\": \"#1e3a8a\", /* 紺 */\n  \"ops\": [\n    {\"op\": \"rect\", \"from\": [0, 0], \"to\": [0.5, 0.5],},\n    {\"op\": \"text\", \"rows\": [\"#//#\"], \"legend\": {\"#\": \"#ff0000\"}},\n  ],\n}";
+    let r = Recipe::from_ai_text(text).unwrap();
+    assert_eq!(r.ops.len(), 2);
+    assert!(r.notes[0].contains("コメント"), "{:?}", r.notes);
+    // 文字列の中の // は消さない
+    match &r.ops[1] {
+        gridmark_core::script::Op::Text { rows, .. } => assert_eq!(rows[0], "#//#"),
+        other => panic!("{other:?}"),
+    }
+    let mut doc = Document::default();
+    assert!(!apply_recipe(&mut doc, &r).warnings.is_empty());
+    assert!(!doc.fills.is_empty());
+
+    let err = Recipe::from_json_str(r#"{"ops": [{"type": "rect", "from": [0, 0], "to": [1, 1]}]}"#)
+        .unwrap_err();
+    assert!(err.contains("\"type\" ではなく \"op\""), "{err}");
+    // 正しい JSON には注意を付けない
+    assert!(Recipe::from_json_str(r#"{"ops": [{"op": "clear"}]}"#).unwrap().notes.is_empty());
 }

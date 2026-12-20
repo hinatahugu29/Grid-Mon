@@ -38,7 +38,9 @@ Grid-Mon CLI — レシピ（操作スクリプト）から図を作る・確認
   grid-mon-cli guide
       AI 向けの説明書（レシピの書き方）を表示する
   grid-mon-cli mcp
-      MCP サーバーとして起動する（標準入出力）
+      MCP サーバーとして起動する（標準入出力）。登録方法は docs/mcp-setup.md
+  grid-mon-cli --version
+      版を表示する
 
 apply のオプション:
   --base <doc.json>   既存の保存ファイルに追加で描く
@@ -168,6 +170,10 @@ fn run(raw: Vec<String>) -> Result<ExitCode, String> {
         }
         "guide" => {
             print!("{}", common::GUIDE);
+            Ok(ExitCode::SUCCESS)
+        }
+        "version" | "-V" | "--version" => {
+            println!("grid-mon-cli {}", env!("CARGO_PKG_VERSION"));
             Ok(ExitCode::SUCCESS)
         }
         "help" | "-h" | "--help" => {

@@ -27,9 +27,9 @@ pub type NPoint = [f64; 2];
 /// 操作スクリプト全体。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Recipe {
-    /// 最初に設定するグリッド（省略時は元の文書のまま）。
+    /// 最初に設定するグリッド（省略時は元の文書のまま。type と density はどちらか片方でもよい）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub grid: Option<GridParams>,
+    pub grid: Option<GridSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub symmetry: Option<Symmetry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -42,6 +42,68 @@ pub struct Recipe {
     /// 読み込み時に見つけた注意（不明な項目など）。適用時に警告として報告する。
     #[serde(skip)]
     pub notes: Vec<String>,
+}
+
+/// JSON の文字列の外にあるコメント（`//`・`/* */`）と、`}`・`]` の直前のカンマを取り除く。
+fn strip_json_comments_and_trailing_commas(src: &str) -> String {
+    let chars: Vec<char> = src.chars().collect();
+    let mut out = String::with_capacity(src.len());
+    let (mut i, mut in_str, mut escaped) = (0, false, false);
+    while i < chars.len() {
+        let c = chars[i];
+        if in_str {
+            out.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        match (c, chars.get(i + 1)) {
+            ('"', _) => {
+                in_str = true;
+                out.push(c);
+                i += 1;
+            }
+            ('/', Some('/')) => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+            }
+            ('/', Some('*')) => {
+                i += 2;
+                while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                    i += 1;
+                }
+                i += 2;
+            }
+            (',', _) => {
+                let next = chars[i + 1..].iter().find(|ch| !ch.is_whitespace());
+                if !matches!(next, Some('}') | Some(']')) {
+                    out.push(c);
+                }
+                i += 1;
+            }
+            _ => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// レシピの `grid`（種類・密度のどちらか片方だけでもよい）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct GridSpec {
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub grid_type: Option<GridType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density: Option<u32>,
 }
 
 /// レシピの一番外側で使える項目。
@@ -111,9 +173,25 @@ fn unknown_key_notes(value: &serde_json::Value) -> Vec<String> {
 impl Recipe {
     /// JSON からレシピを読む。`ops` の配列だけを書いた JSON も受け付ける。
     pub fn from_json_str(json: &str) -> Result<Self, String> {
-        let value: serde_json::Value =
-            serde_json::from_str(json).map_err(|e| format!("JSON として読めません: {e}"))?;
-        Self::from_value(value)
+        match serde_json::from_str::<serde_json::Value>(json) {
+            Ok(value) => Self::from_value(value),
+            Err(e) => {
+                // AI はコメント（// …）や末尾のカンマを書きがちなので、取り除いて読み直す
+                let relaxed = strip_json_comments_and_trailing_commas(json);
+                match serde_json::from_str::<serde_json::Value>(&relaxed) {
+                    Ok(value) if relaxed != json => {
+                        let mut r = Self::from_value(value)?;
+                        r.notes.insert(
+                            0,
+                            "JSON にコメントか末尾のカンマがあったため、取り除いて読みました（JSON では使えません）"
+                                .to_string(),
+                        );
+                        Ok(r)
+                    }
+                    _ => Err(format!("JSON として読めません: {e}")),
+                }
+            }
+        }
     }
 
     /// AI の返答などからレシピを読む。
@@ -178,6 +256,18 @@ impl Recipe {
                 "ops がありません。レシピは {{\"ops\": [...]}} の形です（受け取った項目: {}）",
                 if keys.is_empty() { "なし".to_string() } else { keys.join(", ") }
             ));
+        }
+        if let Some(ops) = value.get("ops").and_then(|o| o.as_array()) {
+            for (i, op) in ops.iter().enumerate() {
+                if op.is_object() && op.get("op").is_none() {
+                    let hint = if op.get("type").is_some() {
+                        "。操作の種類は \"type\" ではなく \"op\" に書きます（例: {\"op\": \"rect\", ...}）"
+                    } else {
+                        "（例: {\"op\": \"rect\", \"from\": [0, 0], \"to\": [1, 1]}）"
+                    };
+                    return Err(format!("ops[{i}] に \"op\"（操作の種類）がありません{hint}"));
+                }
+            }
         }
         let notes = unknown_key_notes(&value);
         let mut recipe: Recipe = serde_json::from_value(value)
@@ -420,10 +510,12 @@ pub fn apply_recipe(doc: &mut Document, recipe: &Recipe) -> ApplyReport {
     let mut color = DEFAULT_COLOR.to_string();
 
     let mut head: Vec<Op> = Vec::new();
-    if let Some(g) = &recipe.grid {
+    if let Some(g) = &recipe.grid
+        && (g.grid_type.is_some() || g.density.is_some())
+    {
         head.push(Op::Grid {
-            grid_type: Some(g.grid_type),
-            density: Some(g.density),
+            grid_type: g.grid_type,
+            density: g.density,
             carry: true,
         });
     }
