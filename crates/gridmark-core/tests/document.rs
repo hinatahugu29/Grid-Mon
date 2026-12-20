@@ -425,3 +425,16 @@ fn history_respects_memory_budget() {
     history.clear();
     assert_eq!(history.approx_bytes(), 0);
 }
+
+#[test]
+fn recipe_or_unrelated_json_is_not_opened_as_empty_document() {
+    let err = Document::from_json_str(r#"{"ops": [{"op": "clear"}]}"#).unwrap_err();
+    assert!(err.to_string().contains("レシピ"), "{err}");
+    assert!(Document::from_json_str(r#"[{"op": "clear"}]"#).is_err());
+    let err = Document::from_json_str(r#"{"name": "x"}"#).unwrap_err();
+    assert!(err.to_string().contains("保存ファイルではありません"), "{err}");
+    // 保存ファイルの項目が 1 つでもあれば読む（古い形式・一部だけのファイル）
+    assert!(Document::from_json_str(r#"{"fills": {}}"#).is_ok());
+    let doc = Document::default();
+    assert!(Document::from_json_str(&doc.to_json_pretty().unwrap()).is_ok());
+}

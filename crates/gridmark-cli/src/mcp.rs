@@ -240,6 +240,38 @@ fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }
 
+/// 0 以上の整数の引数。数字だけの文字列（"16"）や 16.0 も受け付け、それ以外の値はエラーにする
+/// （黙って無視すると、AI が指定したつもりの値が効かない理由に気づけないため）。
+fn arg_u64(args: &Value, key: &str) -> Result<Option<u64>, String> {
+    let v = match args.get(key) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(v) => v,
+    };
+    let parsed = match v {
+        Value::Number(n) => n.as_u64().or_else(|| {
+            n.as_f64()
+                .filter(|f| *f >= 0.0 && f.fract() == 0.0 && *f <= u32::MAX as f64)
+                .map(|f| f as u64)
+        }),
+        Value::String(s) => s.trim().parse::<u64>().ok(),
+        _ => None,
+    };
+    parsed
+        .map(Some)
+        .ok_or_else(|| format!("{key} は 0 以上の整数で指定してください（受け取った値: {v}）"))
+}
+
+/// 真偽値の引数。"true" / "false" の文字列も受け付ける。
+fn arg_bool(args: &Value, key: &str) -> Result<Option<bool>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(Value::String(s)) if s.eq_ignore_ascii_case("true") => Ok(Some(true)),
+        Some(Value::String(s)) if s.eq_ignore_ascii_case("false") => Ok(Some(false)),
+        Some(v) => Err(format!("{key} は true か false で指定してください（受け取った値: {v}）")),
+    }
+}
+
 fn parse_enum<T: serde::de::DeserializeOwned>(
     args: &Value,
     key: &str,
@@ -268,7 +300,7 @@ fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Valu
             if let Some(t) = parse_enum::<GridType>(args, "grid_type")? {
                 doc.grid.grid_type = t;
             }
-            if let Some(d) = args.get("density").and_then(Value::as_u64) {
+            if let Some(d) = arg_u64(args, "density")? {
                 doc.grid.density = d.min(u32::MAX as u64) as u32;
                 doc.grid.density = doc.grid.clamped_density();
             }
@@ -300,11 +332,10 @@ fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Valu
         }
         "apply_recipe" => {
             let mut value = args.clone();
-            let preview = value
-                .as_object_mut()
-                .and_then(|o| o.remove("preview"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
+            let preview = arg_bool(args, "preview")?.unwrap_or(false);
+            if let Some(o) = value.as_object_mut() {
+                o.remove("preview");
+            }
             let recipe = Recipe::from_value(value)?;
             let before = session.doc.clone();
             let report = apply_recipe(&mut session.doc, &recipe);
@@ -337,25 +368,23 @@ fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Valu
             };
             let mut req = TraceRequest {
                 grid_type: parse_enum::<GridType>(args, "grid_type")?,
-                density: args
-                    .get("density")
-                    .and_then(Value::as_u64)
-                    .map(|d| d.min(u32::MAX as u64) as u32),
-                new_layer: args
-                    .get("new_layer")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                density: arg_u64(args, "density")?.map(|d| d.min(u32::MAX as u64) as u32),
+                new_layer: arg_bool(args, "new_layer")?.unwrap_or(false),
                 ..TraceRequest::default()
             };
-            if let Some(c) = args.get("colors").and_then(Value::as_u64) {
+            if let Some(c) = arg_u64(args, "colors")? {
                 req.colors = c.min(64) as usize;
             }
-            if let Some(b) = args.get("ignore_white").and_then(Value::as_bool) {
+            if let Some(b) = arg_bool(args, "ignore_white")? {
                 req.ignore_white = b;
             }
-            if let Some(list) = args.get("palette").and_then(Value::as_array) {
+            if let Some(p) = args.get("palette").filter(|p| !p.is_null()) {
+                let list = p
+                    .as_array()
+                    .ok_or("palette は色（#rrggbb）の配列で指定してください")?;
                 req.palette = Some(parse_palette(list.iter().filter_map(Value::as_str))?);
             }
+            let preview = arg_bool(args, "preview")?.unwrap_or(true);
             let before = session.doc.clone();
             let result = match trace_into(&mut session.doc, &rgba, w, h, &req) {
                 Ok(r) => r,
@@ -375,7 +404,7 @@ fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Valu
                 result.text(),
                 summary(&session.doc, 0)
             ))];
-            if args.get("preview").and_then(Value::as_bool).unwrap_or(true) {
+            if preview {
                 let png = render_png(
                     &session.doc,
                     ExportSettings {
@@ -389,15 +418,13 @@ fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Valu
             Ok(content)
         }
         "render_preview" => {
-            let size = args
-                .get("size")
-                .and_then(Value::as_u64)
-                .map_or(DEFAULT_PREVIEW_SIZE, |s| (s as u32).clamp(64, 2048));
-            let trim = args.get("trim").and_then(Value::as_bool).unwrap_or(false);
+            let size = arg_u64(args, "size")?
+                .map_or(DEFAULT_PREVIEW_SIZE, |s| s.clamp(64, 2048) as u32);
+            let trim = arg_bool(args, "trim")?.unwrap_or(false);
             preview_content(session, size, trim)
         }
         "describe" => {
-            let n = args.get("text_size").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let n = arg_u64(args, "text_size")?.unwrap_or(0).min(1000) as usize;
             Ok(vec![text(&summary(&session.doc, n))])
         }
         "undo" => match session.undo.pop() {
@@ -433,11 +460,8 @@ fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Valu
                 })
                 .ok_or("format（svg / png）を指定してください")?;
             let settings = ExportSettings {
-                size: args
-                    .get("size")
-                    .and_then(Value::as_u64)
-                    .map_or(1024, |s| (s as u32).clamp(16, 8192)),
-                trim: args.get("trim").and_then(Value::as_bool).unwrap_or(false),
+                size: arg_u64(args, "size")?.map_or(1024, |s| s.clamp(16, 8192) as u32),
+                trim: arg_bool(args, "trim")?.unwrap_or(false),
             };
             match format.as_str() {
                 "svg" => export_svg(&session.doc, &path, settings)?,
@@ -528,6 +552,33 @@ mod tests {
 
         let missing = call(&mut s, 6, "no/such", json!({}));
         assert_eq!(missing["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn integer_and_bool_arguments_are_strict() {
+        let a = json!({"n": 16, "f": 16.0, "s": " 24 ", "neg": -1, "frac": 1.5, "word": "abc", "b": true, "bs": "false", "bn": 1});
+        assert_eq!(arg_u64(&a, "n").unwrap(), Some(16));
+        assert_eq!(arg_u64(&a, "f").unwrap(), Some(16));
+        assert_eq!(arg_u64(&a, "s").unwrap(), Some(24));
+        assert_eq!(arg_u64(&a, "none").unwrap(), None);
+        for k in ["neg", "frac", "word", "b"] {
+            assert!(arg_u64(&a, k).is_err(), "{k}");
+        }
+        assert_eq!(arg_bool(&a, "b").unwrap(), Some(true));
+        assert_eq!(arg_bool(&a, "bs").unwrap(), Some(false));
+        assert!(arg_bool(&a, "bn").is_err());
+
+        let mut s = Session {
+            doc: Document::default(),
+            path: None,
+            undo: Vec::new(),
+        };
+        let r = call(&mut s, 1, "tools/call", json!({"name": "new_document", "arguments": {"density": "16"}}));
+        assert_eq!(r["result"]["isError"], false);
+        assert_eq!(s.doc.grid.density, 16);
+        let r = call(&mut s, 2, "tools/call", json!({"name": "new_document", "arguments": {"density": -5}}));
+        assert_eq!(r["result"]["isError"], true);
+        assert_eq!(s.doc.grid.density, 16, "エラーのときは文書を変えない");
     }
 
     /// Base64 の画像を受け取ってトレースし、Undo で元に戻せる。

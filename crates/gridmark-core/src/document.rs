@@ -474,7 +474,22 @@ impl Document {
 
     /// JSON 文字列からデシリアライズする（未知フィールドは無視、欠落は既定値補完）。
     pub fn from_json_str(json: &str) -> Result<Self, serde_json::Error> {
-        let mut doc: Document = serde_json::from_str(json)?;
+        use serde::de::Error as _;
+        // 項目がすべて省略可能なため、別の JSON（レシピなど）も空の文書として読めてしまう。
+        // 保存ファイルの項目が 1 つもないものは、取り違えとして断る
+        let value: serde_json::Value = serde_json::from_str(json)?;
+        let is_document = value
+            .as_object()
+            .is_some_and(|o| ["grid", "fills", "layers"].iter().any(|k| o.contains_key(*k)));
+        if !is_document {
+            let is_recipe = value.is_array() || value.get("ops").is_some();
+            return Err(serde_json::Error::custom(if is_recipe {
+                "これはレシピ（操作スクリプト）で、保存ファイルではありません（レシピとして適用してください）"
+            } else {
+                "Grid-Mon の保存ファイルではありません（grid / fills / layers がありません）"
+            }));
+        }
+        let mut doc: Document = serde_json::from_value(value)?;
         doc.grid.density = doc.grid.clamped_density();
         if doc.layers.is_empty() {
             doc.active_layer = 0;

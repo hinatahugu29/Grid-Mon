@@ -177,3 +177,40 @@ fn guide_examples_parse() {
         assert!(count >= 4, "{name}: {count}");
     }
 }
+
+#[test]
+fn recipe_requires_ops_and_reports_unknown_keys() {
+    // ops がない（別のキーで包んだ）レシピは、黙って何もしないのではなくエラーにする
+    let err = Recipe::from_json_str(r#"{"recipe": {"ops": []}}"#).unwrap_err();
+    assert!(err.contains("ops がありません") && err.contains("recipe"), "{err}");
+    assert!(Recipe::from_json_str("{}").is_err());
+    // 配列だけのレシピは今まで通り受け付ける
+    assert!(Recipe::from_json_str(r#"[{"op": "clear"}]"#).is_ok());
+
+    // 綴り間違いなどの不明な項目は、無視したことを警告で知らせる
+    let r = Recipe::from_json_str(
+        r##"{"grid": {"type": "square", "density": 8, "densty": 8}, "colour": "#f00",
+             "ops": [{"op": "rect", "from": [0, 0], "to": [0.5, 0.5], "colour": "#f00"},
+                     {"op": "clear", "all": true},
+                     {"op": "text", "rows": ["#"], "color": "#000"}]}"##,
+    )
+    .unwrap();
+    let mut doc = Document::default();
+    let report = apply_recipe(&mut doc, &r);
+    let w = report.warnings.join("\n");
+    assert!(w.contains("\"colour\" は無視しました（使えるのは grid"), "{w}");
+    assert!(w.contains("grid: 不明な項目 \"densty\""), "{w}");
+    assert!(w.contains("ops[0] rect: 不明な項目 \"colour\""), "{w}");
+    assert!(w.contains("ops[1] clear: 不明な項目 \"all\" は無視しました（この操作に項目はありません）"), "{w}");
+    assert!(w.contains("ops[2] text: 不明な項目 \"color\""), "{w}");
+    // 正しいレシピには余計な警告を出さない
+    let ok = Recipe::from_json_str(
+        r##"{"grid": {"type": "hex", "density": 8}, "symmetry": "none", "background": "white", "color": "#000",
+             "ops": [{"op": "point", "at": [0.5, 0.5], "size": 2, "color": "#f00", "erase": false},
+                     {"op": "grid", "type": "square", "density": 8, "carry": false},
+                     {"op": "transform", "region": [0, 0, 1, 1], "action": "move", "dx": 0.1, "dy": 0, "copy": true},
+                     {"op": "layer_visible", "index": 0, "visible": true}]}"##,
+    )
+    .unwrap();
+    assert!(ok.notes.is_empty(), "{:?}", ok.notes);
+}

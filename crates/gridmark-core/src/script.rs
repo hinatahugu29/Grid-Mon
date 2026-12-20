@@ -39,6 +39,73 @@ pub struct Recipe {
     pub color: Option<String>,
     #[serde(default)]
     pub ops: Vec<Op>,
+    /// 読み込み時に見つけた注意（不明な項目など）。適用時に警告として報告する。
+    #[serde(skip)]
+    pub notes: Vec<String>,
+}
+
+/// レシピの一番外側で使える項目。
+const RECIPE_KEYS: &[&str] = &["grid", "symmetry", "background", "color", "ops"];
+
+/// 操作ごとに使える項目（`op` 以外）。塗る操作は共通で `color` と `erase` も使える。
+fn op_keys(op: &str) -> Option<&'static [&'static str]> {
+    Some(match op {
+        "grid" => &["type", "density", "carry"],
+        "symmetry" => &["mode"],
+        "background" | "color" => &["value"],
+        "point" => &["at", "size", "color", "erase"],
+        "line" => &["points", "color", "erase"],
+        "rect" | "ellipse" => &["from", "to", "color", "erase"],
+        "circle" => &["center", "radius", "color", "erase"],
+        "bucket" => &["at", "color", "erase"],
+        "text" => &["rows", "legend", "region"],
+        "replace_color" => &["from", "to"],
+        "clear" => &[],
+        "transform" => &["region", "action", "dx", "dy", "copy"],
+        "add_layer" => &["name"],
+        "select_layer" => &["index"],
+        "layer_visible" => &["index", "visible"],
+        _ => return None,
+    })
+}
+
+/// 綴り間違いなどで無視される項目を見つける（AI が書いたレシピの誤りに気づけるように）。
+fn unknown_key_notes(value: &serde_json::Value) -> Vec<String> {
+    let mut notes = Vec::new();
+    let Some(obj) = value.as_object() else {
+        return notes;
+    };
+    for k in obj.keys().filter(|k| !RECIPE_KEYS.contains(&k.as_str())) {
+        notes.push(format!(
+            "不明な項目 {k:?} は無視しました（使えるのは {}）",
+            RECIPE_KEYS.join(" / ")
+        ));
+    }
+    if let Some(grid) = obj.get("grid").and_then(|g| g.as_object()) {
+        for k in grid.keys().filter(|k| !["type", "density"].contains(&k.as_str())) {
+            notes.push(format!("grid: 不明な項目 {k:?} は無視しました（使えるのは type / density）"));
+        }
+    }
+    if let Some(ops) = obj.get("ops").and_then(|o| o.as_array()) {
+        for (i, op) in ops.iter().enumerate() {
+            let (Some(o), Some(name)) = (op.as_object(), op.get("op").and_then(|n| n.as_str()))
+            else {
+                continue;
+            };
+            let Some(allowed) = op_keys(name) else {
+                continue;
+            };
+            for k in o.keys().filter(|k| *k != "op" && !allowed.contains(&k.as_str())) {
+                let hint = if allowed.is_empty() {
+                    "この操作に項目はありません".to_string()
+                } else {
+                    format!("使えるのは {}", allowed.join(" / "))
+                };
+                notes.push(format!("ops[{i}] {name}: 不明な項目 {k:?} は無視しました（{hint}）"));
+            }
+        }
+    }
+    notes
 }
 
 impl Recipe {
@@ -103,7 +170,20 @@ impl Recipe {
         } else {
             value
         };
-        serde_json::from_value(value).map_err(|e| format!("レシピの書式が正しくありません: {e}"))
+        if let Some(obj) = value.as_object()
+            && !obj.contains_key("ops")
+        {
+            let keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+            return Err(format!(
+                "ops がありません。レシピは {{\"ops\": [...]}} の形です（受け取った項目: {}）",
+                if keys.is_empty() { "なし".to_string() } else { keys.join(", ") }
+            ));
+        }
+        let notes = unknown_key_notes(&value);
+        let mut recipe: Recipe = serde_json::from_value(value)
+            .map_err(|e| format!("レシピの書式が正しくありません: {e}"))?;
+        recipe.notes = notes;
+        Ok(recipe)
     }
 }
 
@@ -335,6 +415,7 @@ pub fn normalize_color(s: &str) -> Option<String> {
 /// （不正な色、範囲外の点、存在しないレイヤーなど）は警告として報告し、処理は続ける。
 pub fn apply_recipe(doc: &mut Document, recipe: &Recipe) -> ApplyReport {
     let mut report = ApplyReport::default();
+    report.warnings.extend(recipe.notes.iter().cloned());
     let mut ctx = GridContext::new(&doc.grid);
     let mut color = DEFAULT_COLOR.to_string();
 

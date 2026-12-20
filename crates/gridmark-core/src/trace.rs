@@ -77,22 +77,15 @@ pub fn trace_rgba_to_fills(
             continue;
         }
         let center = polygon_centroid(&cell.points);
-        let mut r_sum = 0u64;
-        let mut g_sum = 0u64;
-        let mut b_sum = 0u64;
-        let mut a_sum = 0u64;
-        let mut count = 0u64;
-        let mut opaque_count = 0u64;
-
+        // マスの中の数点を見る。透明な点と（背景除外のときは）白に近い点は「背景」として数える
+        let mut total = 0usize;
+        let mut fg: Vec<[u8; 3]> = Vec::with_capacity(7);
         let mut check_pt = |pt: Point| {
             if let Some([r, g, b, a]) = sample_rgba(pt) {
-                count += 1;
-                a_sum += a as u64;
-                if a >= options.alpha_threshold {
-                    opaque_count += 1;
-                    r_sum += r as u64;
-                    g_sum += g as u64;
-                    b_sum += b as u64;
+                total += 1;
+                let white = options.ignore_white_bg && r >= 242 && g >= 242 && b >= 242;
+                if a >= options.alpha_threshold && !white {
+                    fg.push([r, g, b]);
                 }
             }
         };
@@ -107,21 +100,16 @@ pub fn trace_rgba_to_fills(
             ]);
         }
 
-        if count == 0 || opaque_count == 0 {
+        // 半分以上が背景のマスは塗らない（形の縁のマスに、背景と混ざった淡い色が付くのを防ぐ）
+        if fg.is_empty() || fg.len() * 2 < total {
             continue;
         }
-        let avg_a = (a_sum / count) as u8;
-        if avg_a < options.alpha_threshold {
-            continue;
-        }
-        let rgb = [
-            (r_sum / opaque_count) as u8,
-            (g_sum / opaque_count) as u8,
-            (b_sum / opaque_count) as u8,
-        ];
-        if options.ignore_white_bg && rgb[0] >= 242 && rgb[1] >= 242 && rgb[2] >= 242 {
-            continue;
-        }
+        // 平均ではなく、ほかの点との色の差の合計が最も小さい点の色（代表色）を使う。
+        // 平均だと境目のマスが 2 色の中間色になり、減色でその中間色に色数を取られてしまう
+        let rgb = *fg
+            .iter()
+            .min_by_key(|c| fg.iter().map(|o| color_dist_sq(**c, *o) as u64).sum::<u64>())
+            .expect("fg is not empty");
         sampled.push((ci, rgb));
     }
 

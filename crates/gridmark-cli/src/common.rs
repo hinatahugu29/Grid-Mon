@@ -177,6 +177,13 @@ pub fn trace_into(
     height: u32,
     req: &TraceRequest,
 ) -> Result<TraceResult, String> {
+    if req.new_layer && doc.layer_count() >= gridmark_core::document::MAX_LAYERS {
+        return Err(format!(
+            "レイヤーはすでに最大の {} 枚あるため、新しいレイヤーへはトレースできません\
+             （new_layer を外すと編集中のレイヤーを置き換えます）",
+            gridmark_core::document::MAX_LAYERS
+        ));
+    }
     let mut ops = Vec::new();
     if req.grid_type.is_some() || req.density.is_some() {
         let mut op = serde_json::json!({"op": "grid"});
@@ -346,6 +353,14 @@ mod tests {
         let hexes: Vec<&String> = doc.fills.values().collect();
         assert!(hexes.iter().any(|c| c.as_str() == "#ff0000"));
         assert!(hexes.iter().any(|c| c.as_str() == "#0000ff"));
+
+        // 3 枚あると新しいレイヤーへはトレースせず、文書も変えない
+        doc.add_layer();
+        assert_eq!(doc.layer_count(), 3);
+        let before = doc.clone();
+        let err = trace_into(&mut doc, &rgba, w, h, &req).unwrap_err();
+        assert!(err.contains("最大"), "{err}");
+        assert_eq!(doc, before);
 
         // パレット指定では、指定した色だけになる
         let mut doc2 = Document::default();

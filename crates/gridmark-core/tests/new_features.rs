@@ -190,3 +190,35 @@ fn render_rgba_premultiplied_returns_valid_buffer() {
     assert_eq!(rgba.len(), 128 * 128 * 4);
     assert!(rgba.iter().any(|&b| b > 0));
 }
+
+/// 白背景の画像をトレースしても、形の縁のマスに白と混ざった中間色が付かない
+/// （画像生成 AI の絵は白背景が多いため。以前は縁に淡い色の輪郭が出て、減色の色数も取られていた）。
+#[test]
+fn trace_white_background_leaves_no_blended_edge_colors() {
+    let (w, h) = (300u32, 300u32);
+    let navy = [30u8, 58, 138];
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (dx, dy) = (x as f64 - 150.0, y as f64 - 150.0);
+            let px = if dx * dx + dy * dy <= 100.0 * 100.0 { navy } else { [255, 255, 255] };
+            rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+        }
+    }
+    for gt in [GridType::Square, GridType::Hex, GridType::Tri] {
+        let cells = generate_cells(&GridParams { grid_type: gt, density: 16 });
+        for max_colors in [0, 4] {
+            let opts = TraceOptions {
+                max_colors,
+                ..TraceOptions::default()
+            };
+            let fills = trace_rgba_to_fills(&rgba, w, h, &cells, &Fills::new(), &opts);
+            assert!(!fills.is_empty(), "{gt:?}");
+            assert!(
+                fills.values().all(|c| c == "#1e3a8a"),
+                "{gt:?} colors={max_colors}: {:?}",
+                fills.values().collect::<std::collections::BTreeSet<_>>()
+            );
+        }
+    }
+}
