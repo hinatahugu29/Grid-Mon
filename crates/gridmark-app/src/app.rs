@@ -5,6 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
 use gridmark_core::CANVAS_SIZE;
+use gridmark_core::arrangement::{GuideShape, preset_guides};
 use gridmark_core::color::{ColorVariation, apply_variation};
 use gridmark_core::document::{
     Background, Document, Fills, History, Symmetry, sample_document,
@@ -20,7 +21,7 @@ use gridmark_core::geometry::{
     CellRenderMesh, Point, SpatialIndex, build_adjacency, build_cell_meshes, format_hex_color,
     parse_hex_color,
 };
-use gridmark_core::grids::{Cell, GridParams, generate_cells};
+use gridmark_core::grids::{Cell, GridParams};
 use gridmark_core::script::{Recipe, apply_recipe, report_text, summary_text};
 use gridmark_core::selection::{
     SelectionClipboard, SelectionTransform, copy_selection, erase_selection, paste_clipboard,
@@ -30,7 +31,8 @@ use gridmark_core::trace::{TraceOptions, trace_rgba_to_fills};
 
 use crate::autosave;
 use crate::canvas::{
-    CanvasState, CanvasView, FilletDrag, PaintTool, SelectDrag, UnderlayView, show_canvas,
+    CanvasState, CanvasView, FilletDrag, GuideDrag, GuideToolKind, PaintTool, SelectDrag,
+    UnderlayView, show_canvas,
 };
 use crate::gallery::{GalleryWindow, show_gallery_window};
 use crate::generator_window::{GeneratorWindow, show_generator_window};
@@ -57,6 +59,8 @@ enum PendingAction {
 /// グリッド生成・メッシュ・空間インデックス・隣接グラフのキャッシュ。
 struct GridCache {
     params: GridParams,
+    guides: Vec<GuideShape>,
+    guides_only: bool,
     cells: Vec<Cell>,
     meshes: Vec<CellRenderMesh>,
     spatial: SpatialIndex,
@@ -66,15 +70,17 @@ struct GridCache {
 }
 
 impl GridCache {
-    fn build(params: &GridParams) -> Self {
-        let cells = generate_cells(params);
+    fn build(doc: &Document) -> Self {
+        let cells = doc.generate_cells();
         let meshes = build_cell_meshes(&cells);
         let grid_dim = SpatialIndex::recommended_dim(cells.len());
         let spatial = SpatialIndex::build(&cells, CANVAS_SIZE, CANVAS_SIZE, grid_dim);
         let adjacency = build_adjacency(&cells);
         let cell_size = typical_cell_size(&cells);
         Self {
-            params: params.clone(),
+            params: doc.grid.clone(),
+            guides: doc.guides.clone(),
+            guides_only: doc.guides_only,
             cells,
             meshes,
             spatial,
@@ -83,9 +89,12 @@ impl GridCache {
         }
     }
 
-    fn ensure_up_to_date(&mut self, params: &GridParams) {
-        if &self.params != params {
-            *self = Self::build(params);
+    fn ensure_up_to_date(&mut self, doc: &Document) {
+        if self.params != doc.grid
+            || self.guides != doc.guides
+            || self.guides_only != doc.guides_only
+        {
+            *self = Self::build(doc);
         }
     }
 }
@@ -122,6 +131,10 @@ pub struct GridMarkApp {
     select_drag: Option<SelectDrag>,
     fillet_drag: Option<FilletDrag>,
     fillet_doc_snapshot: Option<Document>,
+    guide_kind: GuideToolKind,
+    guide_snap: bool,
+    guide_symmetry: bool,
+    guide_drag: Option<GuideDrag>,
     clipboard: SelectionClipboard,
 
     // 設定・下絵・ウィンドウ
@@ -175,7 +188,7 @@ impl GridMarkApp {
             ),
         };
 
-        let cache = GridCache::build(&doc.grid);
+        let cache = GridCache::build(&doc);
         let doc_grid_for_selection = doc.grid.clone();
 
         let mut app = Self {
@@ -203,6 +216,10 @@ impl GridMarkApp {
             select_drag: None,
             fillet_drag: None,
             fillet_doc_snapshot: None,
+            guide_kind: GuideToolKind::Circle,
+            guide_snap: true,
+            guide_symmetry: true,
+            guide_drag: None,
             clipboard: SelectionClipboard::default(),
             settings: AppSettings::load(),
             custom_palette_name: String::new(),
@@ -310,7 +327,7 @@ impl GridMarkApp {
 
     fn restore_snapshot(&mut self, snapshot: Document) {
         self.doc = snapshot;
-        self.cache.ensure_up_to_date(&self.doc.grid);
+        self.cache.ensure_up_to_date(&self.doc);
         self.density_session = None;
         self.mark_dirty();
     }
@@ -340,7 +357,7 @@ impl GridMarkApp {
                 prev
             }
         };
-        self.cache.ensure_up_to_date(&self.doc.grid);
+        self.cache.ensure_up_to_date(&self.doc);
         if base.grid == self.doc.grid {
             self.doc.fills = base.fills.clone();
             for (layer, base_layer) in self.doc.layers.iter_mut().zip(base.layers.iter()) {
@@ -348,7 +365,7 @@ impl GridMarkApp {
             }
         } else {
             // 全レイヤーを新しい密度へ写し替える
-            let base_cells = generate_cells(&base.grid);
+            let base_cells = base.generate_cells();
             self.doc
                 .remap_layers_from(&base, &base_cells, &self.cache.cells);
         }
@@ -359,7 +376,7 @@ impl GridMarkApp {
     /// グリッド種別の切替を適用する（設定により全レイヤーの絵を新しい種別へ写す）。
     fn apply_grid_type_change(&mut self, prev: Document) {
         let old_cells = self.cache.cells.clone();
-        self.cache.ensure_up_to_date(&self.doc.grid);
+        self.cache.ensure_up_to_date(&self.doc);
         if self.carry_over_on_grid_switch {
             if self
                 .doc
@@ -388,6 +405,20 @@ impl GridMarkApp {
         }
     }
 
+    /// 作図ガイドの変更後に交差セルを再構築し、既存の塗りを新しい分割領域へ自動で引き継ぐ。
+    fn apply_guide_change(&mut self, prev: Document, message: String) {
+        let old_cells = self.cache.cells.clone();
+        self.cache.ensure_up_to_date(&self.doc);
+        self.doc
+            .remap_layers_from(&prev, &old_cells, &self.cache.cells);
+        self.history.push(prev);
+        self.density_session = None;
+        self.selection.clear();
+        self.select_drag = None;
+        self.mark_dirty();
+        self.status_message = Some(message);
+    }
+
     /// AI の返答などからレシピを読み、文書に適用する。成功時は結果の説明を返す。
     ///
     /// `replace` なら白紙の文書から作る。どちらの場合も 1 回の「元に戻す」で取り消せる。
@@ -407,7 +438,7 @@ impl GridMarkApp {
         }
         self.history.push(prev);
         self.doc = doc;
-        self.cache.ensure_up_to_date(&self.doc.grid);
+        self.cache.ensure_up_to_date(&self.doc);
         self.density_session = None;
         self.selection.clear();
         self.select_drag = None;
@@ -574,7 +605,7 @@ impl GridMarkApp {
             PendingAction::NewDocument => {
                 self.doc = Document::default();
                 self.doc_rev = self.doc_rev.wrapping_add(1);
-                self.cache.ensure_up_to_date(&self.doc.grid);
+                self.cache.ensure_up_to_date(&self.doc);
                 self.history.clear();
                 self.density_session = None;
                 self.view.reset();
@@ -586,7 +617,7 @@ impl GridMarkApp {
             PendingAction::LoadSample => {
                 self.doc = sample_document();
                 self.doc_rev = self.doc_rev.wrapping_add(1);
-                self.cache.ensure_up_to_date(&self.doc.grid);
+                self.cache.ensure_up_to_date(&self.doc);
                 self.history.clear();
                 self.density_session = None;
                 self.view.reset();
@@ -619,7 +650,7 @@ impl GridMarkApp {
             Ok(loaded) => {
                 self.doc = loaded;
                 self.doc_rev = self.doc_rev.wrapping_add(1);
-                self.cache.ensure_up_to_date(&self.doc.grid);
+                self.cache.ensure_up_to_date(&self.doc);
                 self.history.clear();
                 self.density_session = None;
                 self.view.reset();
@@ -885,7 +916,7 @@ impl GridMarkApp {
         let prev = std::mem::replace(&mut self.doc, loaded);
         self.doc_rev = self.doc_rev.wrapping_add(1);
         self.history.push(prev);
-        self.cache.ensure_up_to_date(&self.doc.grid);
+        self.cache.ensure_up_to_date(&self.doc);
         self.density_session = None;
         self.selection.clear();
         self.select_drag = None;
@@ -1260,6 +1291,7 @@ impl GridMarkApp {
         let mut act_nudge: Option<(f64, f64)> = None;
         let mut act_brush_size_delta: i32 = 0;
         let mut act_fillet_tool = false;
+        let mut act_guide_tool = false;
         let mut act_toggle_fillet_preview = false;
         let mut act_paste_underlay = false;
         let selection_active = !self.selection.is_empty();
@@ -1386,6 +1418,9 @@ impl GridMarkApp {
                 if i.key_pressed(egui::Key::C) {
                     act_fillet_tool = true;
                 }
+                if i.key_pressed(egui::Key::D) {
+                    act_guide_tool = true;
+                }
                 if i.key_pressed(egui::Key::K) {
                     act_toggle_fillet_preview = true;
                 }
@@ -1486,6 +1521,9 @@ impl GridMarkApp {
         }
         if act_fillet_tool {
             self.tool = PaintTool::Fillet;
+        }
+        if act_guide_tool {
+            self.tool = PaintTool::Guide;
         }
         if act_toggle_fillet_preview {
             self.show_fillet_preview = !self.show_fillet_preview;
@@ -1822,6 +1860,9 @@ impl eframe::App for GridMarkApp {
                     custom_palettes: &self.settings.custom_palettes,
                     custom_palette_name: &mut self.custom_palette_name,
                     tool: &mut self.tool,
+                    guide_kind: &mut self.guide_kind,
+                    guide_snap: &mut self.guide_snap,
+                    guide_symmetry: &mut self.guide_symmetry,
                     show_grid_lines: &mut self.show_grid_lines,
                     show_fillet_preview: &mut self.show_fillet_preview,
                     recent_colors: &self.settings.recent_colors,
@@ -1875,6 +1916,41 @@ impl eframe::App for GridMarkApp {
             self.doc.corner_overrides.clear();
             self.mark_dirty();
             self.status_message = Some("個別の角丸設定をすべてリセットしました".to_string());
+        }
+        if let Some(preset) = panel_actions.add_guide_preset {
+            let prev = self.doc.clone();
+            let added = preset_guides(preset);
+            let n = added.len();
+            self.doc.guides.extend(added);
+            self.apply_guide_change(
+                prev,
+                format!("作図ガイドのプリセット（{n} 件）を追加しました（元に戻す可）"),
+            );
+        }
+        if let Some(idx) = panel_actions.remove_guide_index
+            && idx < self.doc.guides.len()
+        {
+            let prev = self.doc.clone();
+            self.doc.guides.remove(idx);
+            self.apply_guide_change(prev, "作図ガイドを削除しました".to_string());
+        }
+        if panel_actions.clear_guides && !self.doc.guides.is_empty() {
+            let prev = self.doc.clone();
+            self.doc.guides.clear();
+            self.doc.guides_only = false;
+            self.apply_guide_change(prev, "作図ガイドをすべて削除しました".to_string());
+        }
+        if let Some(val) = panel_actions.toggle_guides_only
+            && self.doc.guides_only != val
+        {
+            let prev = self.doc.clone();
+            self.doc.guides_only = val;
+            let msg = if val {
+                "ガイドのみで分割するモード（Logo Grid 風）に切り替えました".to_string()
+            } else {
+                "ベースグリッド＋ガイド併用モードに切り替えました".to_string()
+            };
+            self.apply_guide_change(prev, msg);
         }
         if let Some((from_hex, to_hex)) = panel_actions.replace_color {
             let prev = self.doc.clone();
@@ -2019,6 +2095,9 @@ impl eframe::App for GridMarkApp {
             self.fillet_drag = None;
             self.fillet_doc_snapshot = None;
         }
+        if self.tool != PaintTool::Guide {
+            self.guide_drag = None;
+        }
         // 図形ツール以外へ切り替えたら、途中の図形ドラッグは破棄する
         if self.tool.shape_kind().is_none() && self.shape_start.take().is_some() {
             self.last_paint_pos = None;
@@ -2069,6 +2148,10 @@ impl eframe::App for GridMarkApp {
                     select_drag: &mut self.select_drag,
                     fillet_drag: &mut self.fillet_drag,
                     fillet_doc_snapshot: &mut self.fillet_doc_snapshot,
+                    guide_kind: self.guide_kind,
+                    guide_snap: self.guide_snap,
+                    guide_symmetry: self.guide_symmetry,
+                    guide_drag: &mut self.guide_drag,
                     canvas_finish_tex,
                     underlay: self
                         .underlay
@@ -2105,6 +2188,22 @@ impl eframe::App for GridMarkApp {
             && prev_doc != self.doc
         {
             self.history.push(prev_doc);
+        }
+        if !canvas_interaction.added_guides.is_empty() {
+            let prev = self.doc.clone();
+            let count = canvas_interaction.added_guides.len();
+            self.doc.guides.extend(canvas_interaction.added_guides);
+            self.apply_guide_change(
+                prev,
+                format!("作図ガイドを {count} 件配置しました（交差領域を塗れます）"),
+            );
+        }
+        if let Some(idx) = canvas_interaction.remove_guide_index
+            && idx < self.doc.guides.len()
+        {
+            let prev = self.doc.clone();
+            self.doc.guides.remove(idx);
+            self.apply_guide_change(prev, "作図ガイドを削除しました".to_string());
         }
         if canvas_interaction.stroke_ended {
             if let Some(snapshot) = self.stroke_snapshot.take()
@@ -2148,7 +2247,7 @@ impl eframe::App for GridMarkApp {
         if let Some(template_doc) = show_gallery_window(&ctx, &mut self.gallery_window) {
             self.history.push(self.doc.clone());
             self.doc = template_doc;
-            self.cache.ensure_up_to_date(&self.doc.grid);
+            self.cache.ensure_up_to_date(&self.doc);
             self.density_session = None;
             self.selection.clear();
             self.select_drag = None;
@@ -2187,7 +2286,7 @@ impl eframe::App for GridMarkApp {
                             let next_doc = snap.doc.clone();
                             self.history.push(self.doc.clone());
                             self.doc = next_doc;
-                            self.cache.ensure_up_to_date(&self.doc.grid);
+                            self.cache.ensure_up_to_date(&self.doc);
                             self.density_session = None;
                             self.selection.clear();
                             self.select_drag = None;

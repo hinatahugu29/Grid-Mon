@@ -19,6 +19,7 @@ use gridmark_core::grids::{Cell, GridParams};
 struct Key {
     rev: u64,
     grid: GridParams,
+    guides_sig: (usize, bool),
     active_layer: usize,
     layer_sig: Vec<(usize, bool)>,
     fills_len: usize,
@@ -29,6 +30,7 @@ impl Key {
         Self {
             rev,
             grid: doc.grid.clone(),
+            guides_sig: (doc.guides.len(), doc.guides_only),
             active_layer: doc.active_layer,
             layer_sig: doc
                 .layers

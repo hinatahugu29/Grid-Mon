@@ -3,6 +3,7 @@
 use crate::render_cache::FillRenderCache;
 use eframe::egui::{self, Color32, Mesh, Pos2, Shape, Stroke, Vec2};
 use gridmark_core::CANVAS_SIZE;
+use gridmark_core::arrangement::GuidePreset;
 use gridmark_core::brush::{MAX_BRUSH_SIZE, MIN_BRUSH_SIZE};
 use gridmark_core::document::{Background, Document, MAX_LAYERS, Symmetry};
 use gridmark_core::export_common::{
@@ -14,7 +15,7 @@ use gridmark_core::grids::{Cell, GridParams, GridType};
 use gridmark_core::color::harmony_suggestions;
 use gridmark_core::selection::SelectionTransform;
 
-use crate::canvas::PaintTool;
+use crate::canvas::{GuideToolKind, PaintTool};
 use crate::i18n;
 use crate::preview_window::draw_textured_preview;
 use crate::settings::CustomPalette;
@@ -132,6 +133,10 @@ pub struct PanelActions {
     /// 自動グリッド化（max_colors, ignore_white_bg, use_palette）。
     pub trace_underlay: Option<(usize, bool, bool)>,
     pub clear_corner_overrides: bool,
+    pub add_guide_preset: Option<GuidePreset>,
+    pub remove_guide_index: Option<usize>,
+    pub clear_guides: bool,
+    pub toggle_guides_only: Option<bool>,
 }
 
 pub const PNG_SIZES: [u32; 4] = [512, 1024, 2048, 4096];
@@ -152,6 +157,9 @@ pub struct PanelState<'a> {
     pub custom_palettes: &'a [CustomPalette],
     pub custom_palette_name: &'a mut String,
     pub tool: &'a mut PaintTool,
+    pub guide_kind: &'a mut GuideToolKind,
+    pub guide_snap: &'a mut bool,
+    pub guide_symmetry: &'a mut bool,
     pub brush_size: u8,
     pub eraser_size: u8,
     pub show_grid_lines: &'a mut bool,
@@ -293,6 +301,7 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
                 (PaintTool::Ellipse, i18n::TOOL_ELLIPSE),
                 (PaintTool::Select, i18n::TOOL_SELECT),
                 (PaintTool::Fillet, i18n::TOOL_FILLET),
+                (PaintTool::Guide, i18n::TOOL_GUIDE),
             ] {
                 if ui.selectable_label(*state.tool == tool, label).clicked() {
                     *state.tool = tool;
@@ -301,6 +310,69 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
         });
         if *state.tool == PaintTool::Fillet {
             ui.small(i18n::HINT_FILLET);
+        }
+        if *state.tool == PaintTool::Guide || !state.doc.guides.is_empty() {
+            ui.add_space(4.0);
+            ui.strong("作図ガイド（交差領域を塗る）");
+            if *state.tool == PaintTool::Guide {
+                ui.small(i18n::HINT_GUIDE);
+                ui.horizontal_wrapped(|ui| {
+                    for (kind, label) in [
+                        (GuideToolKind::Circle, "円"),
+                        (GuideToolKind::Rect, "長方形"),
+                        (GuideToolKind::InfiniteLine, "直線"),
+                        (GuideToolKind::Segment, "線分"),
+                        (GuideToolKind::Hexagon, "正6角形"),
+                    ] {
+                        ui.selectable_value(state.guide_kind, kind, label);
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(state.guide_snap, "スナップ");
+                    ui.checkbox(state.guide_symmetry, "対称配置");
+                });
+            }
+            let mut guides_only = state.doc.guides_only;
+            if ui
+                .checkbox(&mut guides_only, "ガイドのみで分割（Logo Grid 風）")
+                .on_hover_text("ON にするとベースグリッドを使わず、作図ガイドの交差だけで切り分けます")
+                .changed()
+            {
+                actions.toggle_guides_only = Some(guides_only);
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.small("プリセット:");
+                for (preset, label) in [
+                    (GuidePreset::GoldenCircles, "黄金比円"),
+                    (GuidePreset::RuleOfThirds, "3分割線"),
+                    (GuidePreset::CrossAndDiagonals, "十字+対角"),
+                    (GuidePreset::VesicaPiscis, "2つの円"),
+                ] {
+                    if ui.small_button(label).clicked() {
+                        actions.add_guide_preset = Some(preset);
+                    }
+                }
+            });
+            if !state.doc.guides.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.small(format!("配置済み: {} 件", state.doc.guides.len()));
+                    if ui.small_button("すべて削除").clicked() {
+                        actions.clear_guides = true;
+                    }
+                });
+                let max_show = 8usize;
+                for (i, g) in state.doc.guides.iter().enumerate().take(max_show) {
+                    ui.horizontal(|ui| {
+                        ui.small(format!("{}. {}", i + 1, g.label()));
+                        if ui.small_button("×").clicked() {
+                            actions.remove_guide_index = Some(i);
+                        }
+                    });
+                }
+                if state.doc.guides.len() > max_show {
+                    ui.small(format!("…ほか {} 件", state.doc.guides.len() - max_show));
+                }
+            }
         }
 
         // ペン・消しゴムの太さ（それぞれ別に覚える）

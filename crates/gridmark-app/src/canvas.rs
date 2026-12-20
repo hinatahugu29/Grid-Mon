@@ -3,6 +3,9 @@
 use eframe::egui::{
     self, Color32, CursorIcon, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Vec2,
 };
+use gridmark_core::arrangement::{
+    GuideShape, snap_guide_point, symmetry_guide_shapes,
+};
 use gridmark_core::brush::{brush_cells, brush_radius, connected_region};
 
 use crate::render_cache::FillRenderCache;
@@ -31,6 +34,73 @@ pub enum PaintTool {
     Select,
     /// 個別の角を丸める／面取りするフィレットツール（ドラッグで半径調整）。
     Fillet,
+    /// 任意の円・長方形・直線・正多角形を配置して交差領域を切り分ける作図ガイドツール。
+    Guide,
+}
+
+/// 作図ガイドツールで配置する図形の種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuideToolKind {
+    Circle,
+    Rect,
+    InfiniteLine,
+    Segment,
+    Hexagon,
+}
+
+/// 作図ガイドのドラッグ状態。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GuideDrag {
+    pub start: Point,
+    pub current: Point,
+    pub snapped_start: bool,
+    pub snapped_current: bool,
+}
+
+fn build_guide_shape(kind: GuideToolKind, start: Point, end: Point) -> Option<GuideShape> {
+    let dist = (end[0] - start[0]).hypot(end[1] - start[1]);
+    if dist < 4.0 {
+        return None;
+    }
+    Some(match kind {
+        GuideToolKind::Circle => GuideShape::Circle {
+            cx: start[0],
+            cy: start[1],
+            r: dist,
+        },
+        GuideToolKind::Rect => {
+            if (end[0] - start[0]).abs() < 4.0 || (end[1] - start[1]).abs() < 4.0 {
+                return None;
+            }
+            GuideShape::Rect {
+                x0: start[0],
+                y0: start[1],
+                x1: end[0],
+                y1: end[1],
+            }
+        }
+        GuideToolKind::InfiniteLine => GuideShape::Line {
+            x0: start[0],
+            y0: start[1],
+            x1: end[0],
+            y1: end[1],
+            infinite: true,
+        },
+        GuideToolKind::Segment => GuideShape::Line {
+            x0: start[0],
+            y0: start[1],
+            x1: end[0],
+            y1: end[1],
+            infinite: false,
+        },
+        GuideToolKind::Hexagon => GuideShape::Polygon {
+            cx: start[0],
+            cy: start[1],
+            r: dist,
+            sides: 6,
+            angle_deg: 0.0,
+        },
+    })
 }
 
 /// フィレットツールのドラッグ状態。
@@ -124,6 +194,8 @@ pub struct CanvasInteraction {
     pub picked_color: Option<[u8; 3]>,
     pub fillet_ended: bool,
     pub fillet_status: Option<String>,
+    pub added_guides: Vec<GuideShape>,
+    pub remove_guide_index: Option<usize>,
 }
 
 /// キャンバス描画に必要なコンテキスト。
@@ -152,6 +224,10 @@ pub struct CanvasState<'a> {
     pub select_drag: &'a mut Option<SelectDrag>,
     pub fillet_drag: &'a mut Option<FilletDrag>,
     pub fillet_doc_snapshot: &'a mut Option<Document>,
+    pub guide_kind: GuideToolKind,
+    pub guide_snap: bool,
+    pub guide_symmetry: bool,
+    pub guide_drag: &'a mut Option<GuideDrag>,
     /// キャンバス全面の仕上がり（角丸・隙間反映）テクスチャ。Some のときは生メッシュの代わりに描画する。
     pub canvas_finish_tex: Option<egui::TextureId>,
     pub underlay: Option<UnderlayView>,
@@ -403,6 +479,61 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
                 });
             }
             result.fillet_ended = true;
+        }
+    } else if state.tool == PaintTool::Guide {
+        // 4-G. 作図ガイドツール（左ドラッグで図形配置、右クリックで最寄りガイドを削除）
+        let snap_radius = (14.0 / scale.max(0.1)) as f64;
+        if !is_panning
+            && response.clicked_by(PointerButton::Secondary)
+            && let Some(pos) = pointer_pos
+        {
+            let pt = to_canvas(pos);
+            let hit_tol = (16.0 / scale.max(0.1)) as f64;
+            if let Some((idx, _)) = state
+                .doc
+                .guides
+                .iter()
+                .enumerate()
+                .map(|(i, g)| (i, g.hit_distance(pt)))
+                .filter(|(_, d)| *d <= hit_tol)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+            {
+                result.remove_guide_index = Some(idx);
+            }
+        } else if !is_panning
+            && (response.hovered() || response.dragged())
+            && primary_down
+            && let Some(pos) = pointer_pos
+        {
+            let raw_pt = to_canvas(pos);
+            let (pt, snapped) = if state.guide_snap {
+                snap_guide_point(raw_pt, state.cells, &state.doc.guides, snap_radius)
+            } else {
+                (raw_pt, false)
+            };
+            match state.guide_drag {
+                None => {
+                    *state.guide_drag = Some(GuideDrag {
+                        start: pt,
+                        current: pt,
+                        snapped_start: snapped,
+                        snapped_current: snapped,
+                    });
+                }
+                Some(drag) => {
+                    drag.current = pt;
+                    drag.snapped_current = snapped;
+                }
+            }
+        } else if !primary_down
+            && let Some(drag) = state.guide_drag.take()
+            && let Some(shape) = build_guide_shape(state.guide_kind, drag.start, drag.current)
+        {
+            if state.guide_symmetry {
+                result.added_guides = symmetry_guide_shapes(&shape, state.doc.symmetry);
+            } else {
+                result.added_guides = vec![shape];
+            }
         }
     } else if state.tool == PaintTool::Bucket {
         // 4-A. バケツ塗り（クリック時に連結領域を一括塗り／右クリック・Alt+左で一括消去）
@@ -700,9 +831,12 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
         }
     }
 
-    // 5-3. ホバープレビュー（パン中・ドラッグ中でないとき、選択・フィレットツール以外）
+    // 5-3. ホバープレビュー（パン中・ドラッグ中でないとき、選択・フィレット・作図ツール以外）
     if response.hovered()
-        && !matches!(state.tool, PaintTool::Select | PaintTool::Fillet)
+        && !matches!(
+            state.tool,
+            PaintTool::Select | PaintTool::Fillet | PaintTool::Guide
+        )
         && !is_panning
         && !space_held
         && !primary_down
@@ -849,6 +983,71 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
                     })
                     .collect();
                 canvas_painter.add(Shape::closed_line(pts, outline));
+            }
+        }
+    }
+
+    // 5-3e. 作図ガイド線の表示と、作図ツール使用時のプレビュー・スナップ点表示
+    if (state.show_grid_lines || state.tool == PaintTool::Guide) && !state.doc.guides.is_empty() {
+        let stroke = Stroke::new(
+            if state.tool == PaintTool::Guide { 1.4 } else { 1.0 },
+            Color32::from_rgba_unmultiplied(56, 189, 248, 175),
+        );
+        for g in &state.doc.guides {
+            draw_guide_shape(&canvas_painter, g, stroke, &to_screen);
+        }
+    }
+    if state.tool == PaintTool::Guide {
+        let snap_radius = (14.0 / scale.max(0.1)) as f64;
+        if let Some(drag) = *state.guide_drag {
+            if let Some(shape) = build_guide_shape(state.guide_kind, drag.start, drag.current) {
+                let preview_shapes = if state.guide_symmetry {
+                    symmetry_guide_shapes(&shape, state.doc.symmetry)
+                } else {
+                    vec![shape]
+                };
+                let preview_stroke = Stroke::new(1.8, Color32::from_rgb(125, 211, 252));
+                for s in &preview_shapes {
+                    draw_guide_shape(&canvas_painter, s, preview_stroke, &to_screen);
+                }
+            }
+            let a = to_screen([drag.start[0] as f32, drag.start[1] as f32]);
+            let b = to_screen([drag.current[0] as f32, drag.current[1] as f32]);
+            canvas_painter.circle_filled(
+                a,
+                4.0,
+                if drag.snapped_start {
+                    Color32::from_rgb(250, 204, 21)
+                } else {
+                    Color32::from_rgb(56, 189, 248)
+                },
+            );
+            canvas_painter.circle_filled(
+                b,
+                4.0,
+                if drag.snapped_current {
+                    Color32::from_rgb(250, 204, 21)
+                } else {
+                    Color32::from_rgb(56, 189, 248)
+                },
+            );
+        } else if response.hovered()
+            && !is_panning
+            && let Some(pos) = response.hover_pos()
+        {
+            let raw = to_canvas(pos);
+            let (pt, snapped) = if state.guide_snap {
+                snap_guide_point(raw, state.cells, &state.doc.guides, snap_radius)
+            } else {
+                (raw, false)
+            };
+            if snapped {
+                let sp = to_screen([pt[0] as f32, pt[1] as f32]);
+                canvas_painter.circle_stroke(
+                    sp,
+                    6.0,
+                    Stroke::new(1.5, Color32::from_rgb(250, 204, 21)),
+                );
             }
         }
     }
@@ -1254,5 +1453,24 @@ fn draw_fillet_vector_outline(
                 }
             }
         }
+    }
+}
+
+/// 作図ガイド図形をキャンバス上へ線画で描画する。
+fn draw_guide_shape(
+    painter: &egui::Painter,
+    guide: &GuideShape,
+    stroke: Stroke,
+    to_screen: &impl Fn([f32; 2]) -> Pos2,
+) {
+    for path in guide.to_paths() {
+        if path.len() < 2 {
+            continue;
+        }
+        let pts: Vec<Pos2> = path
+            .iter()
+            .map(|p| to_screen([p[0] as f32, p[1] as f32]))
+            .collect();
+        painter.add(Shape::line(pts, stroke));
     }
 }

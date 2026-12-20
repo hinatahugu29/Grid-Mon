@@ -50,6 +50,9 @@ pub const TOOL_RECT: &str = "矩形 (U)";
 pub const TOOL_ELLIPSE: &str = "楕円 (O)";
 pub const TOOL_SELECT: &str = "選択 (M)";
 pub const TOOL_FILLET: &str = "角丸 (C)";
+pub const TOOL_GUIDE: &str = "作図 (D)";
+pub const HINT_GUIDE: &str =
+    "左ドラッグで円・長方形・直線などを配置し、交差領域をそのまま塗れます（右クリックで最寄りガイドを削除）";
 pub const HINT_FILLET: &str =
     "角を左ドラッグで半径調整・クリックで丸/直角切替・Alt+クリックで丸/面取り切替・右クリックで個別設定リセット（対称モード連動）";
 pub const LABEL_SHOW_FILLET_PREVIEW: &str = "キャンバスに角丸・仕上がり表示 (K)";
@@ -145,6 +148,7 @@ pub const SHORTCUT_ROWS: &[(&str, &str)] = &[
     ("L / U / O", "直線 / 矩形 / 楕円（ドラッグで範囲、右ドラッグで消去）"),
     ("M", "範囲選択（選択内ドラッグで移動、Ctrl+ドラッグで複製、Ctrl+クリックで同じ色のつながりを選択、右クリックで解除）"),
     ("C", "角丸（フィレット）ツール（角を左ドラッグで半径調整、クリックで丸/直角切替、Alt+クリックで丸/面取り切替、右クリックでリセット）"),
+    ("D", "作図ガイドツール（円・長方形・直線・正六角形をドラッグ配置して交差領域を塗る、右クリックで削除）"),
     ("K", "キャンバスに角丸・仕上がり表示を切替"),
     ("H / V / T / Shift+T", "選択範囲を左右反転 / 上下反転 / 右90° / 左90°"),
     ("Del / Esc / 矢印", "選択範囲を削除 / 選択解除 / 1セル移動"),
