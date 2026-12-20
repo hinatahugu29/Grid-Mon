@@ -66,7 +66,7 @@ impl Default for GridParams {
 
 impl GridParams {
     pub const MIN_DENSITY: u32 = 3;
-    pub const MAX_DENSITY: u32 = 24;
+    pub const MAX_DENSITY: u32 = 96;
 
     pub fn clamped_density(&self) -> u32 {
         self.density.clamp(Self::MIN_DENSITY, Self::MAX_DENSITY)
@@ -273,7 +273,13 @@ fn generate_polar(density: u32) -> Vec<Cell> {
     let sectors = density * 2;
     let rings = (density / 2).max(2);
     let max_r = DRAW_SIZE * 0.5;
-    let arc_steps: usize = 8;
+    let arc_steps: usize = if density > 48 {
+        2
+    } else if density > 24 {
+        4
+    } else {
+        8
+    };
 
     let mut cells = Vec::with_capacity((rings * sectors) as usize);
     let sector_angle = 2.0 * PI / sectors as f64;
@@ -430,7 +436,13 @@ fn generate_diamond(n: u32) -> Vec<Cell> {
 fn generate_circle_in_square(n: u32) -> Vec<Cell> {
     let step = DRAW_SIZE / n as f64;
     let rad = step * 0.5;
-    let arc_steps: usize = 6; // 90度あたり6分割（全周24頂点）
+    let arc_steps: usize = if n > 48 {
+        2
+    } else if n > 24 {
+        4
+    } else {
+        6
+    }; // 90度あたり分割数（低〜中密度は全周24頂点）
 
     let mut cells = Vec::with_capacity((n * n * 5) as usize);
 

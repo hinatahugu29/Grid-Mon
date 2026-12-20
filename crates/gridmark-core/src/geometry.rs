@@ -425,6 +425,11 @@ pub struct SpatialIndex {
 }
 
 impl SpatialIndex {
+    /// セル数に応じた推奨グリッド分割数（16〜128）。
+    pub fn recommended_dim(cell_count: usize) -> usize {
+        ((cell_count as f64).sqrt().ceil() as usize).clamp(16, 128)
+    }
+
     pub fn build(cells: &[crate::grids::Cell], width: f64, height: f64, grid_dim: usize) -> Self {
         let cols = grid_dim.max(1);
         let rows = grid_dim.max(1);

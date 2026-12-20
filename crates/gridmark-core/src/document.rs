@@ -130,7 +130,12 @@ pub fn remap_fills(fills: &Fills, from: &[Cell], to: &[Cell], keep_source: bool)
         return out;
     }
 
-    let index = SpatialIndex::build(from, CANVAS_SIZE, CANVAS_SIZE, 32);
+    let index = SpatialIndex::build(
+        from,
+        CANVAS_SIZE,
+        CANVAS_SIZE,
+        SpatialIndex::recommended_dim(from.len()),
+    );
     let sample_color = |pt: Point| -> Option<&String> {
         index
             .hit_test(pt, from)
@@ -390,6 +395,23 @@ impl Document {
         for (layer, base_layer) in self.layers.iter_mut().zip(base.layers.iter()) {
             layer.fills = remap_fills(&base_layer.fills, from, to, false);
         }
+    }
+
+    /// 全レイヤーの塗りを元のグリッド分を残したまま新しいグリッドへ写し替える（グリッド種別切替時）。
+    /// いずれかのレイヤーに元の塗りがあれば true を返す。
+    pub fn remap_layers_keep_source(&mut self, from: &[Cell], to: &[Cell]) -> bool {
+        let has_any = from.iter().any(|c| {
+            self.fills.contains_key(&c.id)
+                || self.layers.iter().any(|l| l.fills.contains_key(&c.id))
+        });
+        if !has_any {
+            return false;
+        }
+        self.fills = remap_fills(&self.fills, from, to, true);
+        for layer in &mut self.layers {
+            layer.fills = remap_fills(&layer.fills, from, to, true);
+        }
+        true
     }
 
     // ---- 塗り ----

@@ -83,7 +83,7 @@ impl Default for CanvasView {
 
 impl CanvasView {
     pub const MIN_ZOOM: f32 = 0.5;
-    pub const MAX_ZOOM: f32 = 8.0;
+    pub const MAX_ZOOM: f32 = 16.0;
 
     pub fn reset(&mut self) {
         self.zoom = 1.0;
@@ -437,7 +437,8 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
                 secondary_down || state.tool == PaintTool::Eraser || (primary_down && alt_held);
             if let Some(pos) = pointer_pos {
                 let curr_pt = to_canvas(pos);
-                let sample_points = interpolate_points(*state.last_paint_pos, curr_pt);
+                let sample_points =
+                    interpolate_points(*state.last_paint_pos, curr_pt, state.cell_size);
                 *state.last_paint_pos = Some(curr_pt);
 
                 let size = if erase {
@@ -772,22 +773,36 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
         }
     }
 
-    // 5-4. グリッド線
+    // 5-4. グリッド線（高密度でセルが極小のときは自動で省略し、ズームイン時に表示）
     if state.show_grid_lines {
-        let line_color = match state.doc.background {
-            Background::White => Color32::from_rgba_unmultiplied(15, 23, 42, 48),
-            Background::Black | Background::Transparent => {
-                Color32::from_rgba_unmultiplied(226, 232, 240, 48)
+        let cell_px = state.cell_size as f32 * scale;
+        if cell_px >= 4.0 {
+            let alpha = if cell_px < 8.0 { 24 } else { 48 };
+            let line_color = match state.doc.background {
+                Background::White => Color32::from_rgba_unmultiplied(15, 23, 42, alpha),
+                Background::Black | Background::Transparent => {
+                    Color32::from_rgba_unmultiplied(226, 232, 240, alpha)
+                }
+            };
+            let stroke = Stroke::new(1.0, line_color);
+            let clip_rect = canvas_rect.intersect(outer_rect);
+            for mesh in state.meshes {
+                let n = mesh.vertices.len();
+                if n < 3 {
+                    continue;
+                }
+                let min_p = to_screen([mesh.bbox.min_x as f32, mesh.bbox.min_y as f32]);
+                let max_p = to_screen([mesh.bbox.max_x as f32, mesh.bbox.max_y as f32]);
+                if max_p.x < clip_rect.min.x
+                    || min_p.x > clip_rect.max.x
+                    || max_p.y < clip_rect.min.y
+                    || min_p.y > clip_rect.max.y
+                {
+                    continue;
+                }
+                let pts: Vec<Pos2> = mesh.vertices.iter().map(|&v| to_screen(v)).collect();
+                canvas_painter.add(Shape::closed_line(pts, stroke));
             }
-        };
-        let stroke = Stroke::new(1.0, line_color);
-        for mesh in state.meshes {
-            let n = mesh.vertices.len();
-            if n < 3 {
-                continue;
-            }
-            let pts: Vec<Pos2> = mesh.vertices.iter().map(|&v| to_screen(v)).collect();
-            canvas_painter.add(Shape::closed_line(pts, stroke));
         }
     }
 
@@ -843,16 +858,16 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
     result
 }
 
-/// 前回位置から現在位置までを一定間隔（論理座標 12.0 単位）で補間し、高速ドラッグの抜けを防ぐ。
-fn interpolate_points(prev: Option<Point>, curr: Point) -> Vec<Point> {
+/// 前回位置から現在位置までをセルサイズに応じた間隔で補間し、高速ドラッグの抜けを防ぐ。
+fn interpolate_points(prev: Option<Point>, curr: Point, cell_size: f64) -> Vec<Point> {
     let Some(p0) = prev else {
         return vec![curr];
     };
     let dx = curr[0] - p0[0];
     let dy = curr[1] - p0[1];
     let dist = (dx * dx + dy * dy).sqrt();
-    let step = 12.0_f64;
-    let steps = (dist / step).ceil().clamp(1.0, 64.0) as usize;
+    let step = (cell_size * 0.5).clamp(2.5, 12.0);
+    let steps = (dist / step).ceil().clamp(1.0, 128.0) as usize;
     let mut out = Vec::with_capacity(steps);
     for i in 1..=steps {
         let t = i as f64 / steps as f64;

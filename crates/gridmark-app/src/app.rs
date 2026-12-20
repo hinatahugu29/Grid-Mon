@@ -1,13 +1,13 @@
 //! アプリケーション状態・画面遷移・ファイル操作・キーボードショートカット。
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
 use gridmark_core::CANVAS_SIZE;
-use gridmark_core::document::Fills;
+use gridmark_core::color::{ColorVariation, apply_variation};
 use gridmark_core::document::{
-    Background, Document, History, Symmetry, remap_fills, sample_document,
+    Background, Document, Fills, History, Symmetry, sample_document,
 };
 use gridmark_core::export_common::ExportOptions;
 use gridmark_core::export_png::{
@@ -22,19 +22,23 @@ use gridmark_core::geometry::{
     parse_hex_color,
 };
 use gridmark_core::grids::{Cell, GridParams, generate_cells};
+use gridmark_core::script::{Recipe, apply_recipe, report_text, summary_text};
 use gridmark_core::selection::{
     SelectionClipboard, SelectionTransform, copy_selection, erase_selection, paste_clipboard,
     transform_selection, typical_cell_size,
 };
-use gridmark_core::color::{ColorVariation, apply_variation};
-use gridmark_core::script::{Recipe, apply_recipe, report_text, summary_text};
+use gridmark_core::trace::{TraceOptions, trace_rgba_to_fills};
 
 use crate::autosave;
 use crate::canvas::{CanvasState, CanvasView, PaintTool, SelectDrag, UnderlayView, show_canvas};
+use crate::gallery::{GalleryWindow, show_gallery_window};
+use crate::generator_window::{GeneratorWindow, show_generator_window};
 use crate::i18n;
 use crate::panel::{PALETTE_PRESETS, PanelState, show_panel};
+use crate::preview_window::{ExportPreviewCache, PreviewWindow, show_preview_window};
 use crate::recipe_window::{CHAT_PROMPT, RecipeAction, RecipeWindow, show_recipe_window};
 use crate::settings::AppSettings;
+use crate::snapshots::{MAX_SNAPSHOTS, Snapshot, SnapshotAction, show_snapshots_window};
 use crate::underlay::Underlay;
 use crate::variations::show_variations_window;
 
@@ -63,7 +67,7 @@ impl GridCache {
     fn build(params: &GridParams) -> Self {
         let cells = generate_cells(params);
         let meshes = build_cell_meshes(&cells);
-        let grid_dim = if cells.len() > 1000 { 32 } else { 16 };
+        let grid_dim = SpatialIndex::recommended_dim(cells.len());
         let spatial = SpatialIndex::build(&cells, CANVAS_SIZE, CANVAS_SIZE, grid_dim);
         let adjacency = build_adjacency(&cells);
         let cell_size = typical_cell_size(&cells);
@@ -114,12 +118,25 @@ pub struct GridMarkApp {
 
     // 設定・下絵・ウィンドウ
     settings: AppSettings,
+    custom_palette_name: String,
     underlay: Option<Underlay>,
+    trace_max_colors: usize,
+    trace_ignore_white: bool,
+    trace_use_palette: bool,
     show_variations: bool,
     recipe_window: RecipeWindow,
+    gallery_window: GalleryWindow,
+    generator_window: GeneratorWindow,
+    preview_window: PreviewWindow,
+    export_preview_cache: ExportPreviewCache,
+    snapshots: Vec<Snapshot>,
+    show_snapshots: bool,
 
-    // ファイル・未保存・自動保存管理
+    // ファイル・未保存・自動保存・外部変更監視
     current_path: Option<PathBuf>,
+    watch_current_file: bool,
+    last_file_mtime: Option<SystemTime>,
+    last_watch_check: Instant,
     dirty: bool,
     autosave_pending: bool,
     last_edit_time: Option<Instant>,
@@ -172,10 +189,23 @@ impl GridMarkApp {
             select_drag: None,
             clipboard: SelectionClipboard::default(),
             settings: AppSettings::load(),
+            custom_palette_name: String::new(),
             underlay: None,
+            trace_max_colors: 6,
+            trace_ignore_white: true,
+            trace_use_palette: false,
             show_variations: false,
             recipe_window: RecipeWindow::default(),
+            gallery_window: GalleryWindow::default(),
+            generator_window: GeneratorWindow::default(),
+            preview_window: PreviewWindow::default(),
+            export_preview_cache: ExportPreviewCache::default(),
+            snapshots: Vec::new(),
+            show_snapshots: false,
             current_path: None,
+            watch_current_file: true,
+            last_file_mtime: None,
+            last_watch_check: Instant::now(),
             dirty: false,
             autosave_pending: false,
             last_edit_time: None,
@@ -259,15 +289,17 @@ impl GridMarkApp {
         self.mark_dirty();
     }
 
-    /// グリッド種別の切替を適用する（設定により現在の絵を新しい種別へ写す）。
+    /// グリッド種別の切替を適用する（設定により全レイヤーの絵を新しい種別へ写す）。
     fn apply_grid_type_change(&mut self, prev: Document) {
         let old_cells = self.cache.cells.clone();
         self.cache.ensure_up_to_date(&self.doc.grid);
-        let has_source = old_cells.iter().any(|c| self.doc.fills.contains_key(&c.id));
-        if self.carry_over_on_grid_switch && has_source {
-            self.doc.fills = remap_fills(&self.doc.fills, &old_cells, &self.cache.cells, true);
+        if self.carry_over_on_grid_switch
+            && self
+                .doc
+                .remap_layers_keep_source(&old_cells, &self.cache.cells)
+        {
             self.status_message = Some(format!(
-                "{} へ絵を写しました",
+                "{} へ全レイヤーの絵を写しました",
                 i18n::grid_type_label(self.doc.grid.grid_type)
             ));
         }
@@ -356,9 +388,32 @@ impl GridMarkApp {
         }
     }
 
+    fn current_palette_colors(&self) -> Vec<String> {
+        if self.palette_preset_idx < PALETTE_PRESETS.len() {
+            PALETTE_PRESETS[self.palette_preset_idx]
+                .colors
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect()
+        } else {
+            let ci = self.palette_preset_idx - PALETTE_PRESETS.len();
+            self.settings
+                .custom_palettes
+                .get(ci)
+                .map(|p| p.colors.clone())
+                .unwrap_or_else(|| {
+                    PALETTE_PRESETS[0]
+                        .colors
+                        .iter()
+                        .map(|s| (*s).to_string())
+                        .collect()
+                })
+        }
+    }
+
     fn select_palette_index(&mut self, index: usize) {
-        let preset = &PALETTE_PRESETS[self.palette_preset_idx.min(PALETTE_PRESETS.len() - 1)];
-        if let Some(hex) = preset.colors.get(index)
+        let colors = self.current_palette_colors();
+        if let Some(hex) = colors.get(index)
             && let Some([r, g, b, _]) = parse_hex_color(hex)
         {
             self.active_color_rgb = [r, g, b];
@@ -495,6 +550,7 @@ impl GridMarkApp {
                 self.density_session = None;
                 self.view.reset();
                 self.current_path = Some(path.clone());
+                self.last_file_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
                 self.dirty = false;
                 self.flush_autosave_now();
                 self.settings.push_recent_file(&path);
@@ -616,6 +672,16 @@ impl GridMarkApp {
         }
     }
 
+    fn load_underlay_path(&mut self, ctx: &egui::Context, path: &std::path::Path) {
+        match Underlay::load(ctx, path) {
+            Ok(u) => {
+                self.status_message = Some(format!("下絵を読み込みました: {}", u.name));
+                self.underlay = Some(u);
+            }
+            Err(err) => self.status_message = Some(format!("下絵の読込エラー: {err}")),
+        }
+    }
+
     fn load_underlay(&mut self, ctx: &egui::Context) {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("画像", &["png", "jpg", "jpeg"])
@@ -623,13 +689,188 @@ impl GridMarkApp {
         else {
             return;
         };
-        match Underlay::load(ctx, &path) {
-            Ok(u) => {
-                self.status_message = Some(format!("下絵を読み込みました: {}", u.name));
-                self.underlay = Some(u);
-            }
-            Err(err) => self.status_message = Some(format!("下絵の読込エラー: {err}")),
+        self.load_underlay_path(ctx, &path);
+    }
+
+    /// 下絵画像を現在のグリッドへ自動トレース（Undo 可）。
+    fn trace_underlay_to_grid(&mut self, max_colors: usize, ignore_white: bool, use_palette: bool) {
+        let Some(u) = self.underlay.as_ref() else {
+            return;
+        };
+        let palette = if use_palette {
+            let cols: Vec<[u8; 3]> = self
+                .current_palette_colors()
+                .iter()
+                .filter_map(|h| parse_hex_color(h).map(|[r, g, b, _]| [r, g, b]))
+                .collect();
+            (!cols.is_empty()).then_some(cols)
+        } else {
+            None
+        };
+        let opts = TraceOptions {
+            max_colors,
+            alpha_threshold: 128,
+            ignore_white_bg: ignore_white,
+            palette,
+        };
+        let traced = trace_rgba_to_fills(
+            &u.rgba,
+            u.width,
+            u.height,
+            &self.cache.cells,
+            &self.doc.fills,
+            &opts,
+        );
+        if traced != self.doc.fills {
+            self.history.push(self.doc.clone());
+            self.doc.fills = traced;
+            self.mark_dirty();
+            self.status_message =
+                Some("下絵を現在のグリッドへ自動トレースしました（元に戻す可）".to_string());
+        } else {
+            self.status_message = Some("トレース対象となる色が見つかりませんでした".to_string());
         }
+    }
+
+    /// 開いているファイルが外部（CLI・MCP など）で書き換えられていたら自動再読み込みする。
+    fn check_file_reload(&mut self, ctx: &egui::Context) {
+        if !self.watch_current_file {
+            return;
+        }
+        let Some(path) = self.current_path.clone() else {
+            return;
+        };
+        ctx.request_repaint_after(Duration::from_millis(500));
+        if self.last_watch_check.elapsed() < Duration::from_millis(500) {
+            return;
+        }
+        self.last_watch_check = Instant::now();
+
+        let Ok(mtime) = std::fs::metadata(&path).and_then(|m| m.modified()) else {
+            return;
+        };
+        if self.last_file_mtime == Some(mtime) {
+            return;
+        }
+        self.last_file_mtime = Some(mtime);
+        if let Ok(loaded) = Document::load_from_file(&path)
+            && loaded != self.doc
+        {
+            let prev = std::mem::replace(&mut self.doc, loaded);
+            self.history.push(prev);
+            self.cache.ensure_up_to_date(&self.doc.grid);
+            self.density_session = None;
+            self.selection.clear();
+            self.select_drag = None;
+            self.dirty = false;
+            self.flush_autosave_now();
+            self.status_message =
+                Some("外部で更新されたファイルを再読み込みしました（元に戻す可）".to_string());
+        }
+    }
+
+    /// ウィンドウへドラッグ＆ドロップされたファイル（JSON・レシピ・画像）を処理する。
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let (dropped, hovering) =
+            ctx.input(|i| (i.raw.dropped_files.clone(), !i.raw.hovered_files.is_empty()));
+
+        if hovering {
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("drop_overlay"),
+            ));
+            let rect = ctx.content_rect();
+            painter.rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "ここにドロップして開く（JSON / AIレシピ / 下絵画像）",
+                egui::FontId::proportional(20.0),
+                egui::Color32::WHITE,
+            );
+        }
+
+        for file in dropped {
+            let path = file.path().to_path_buf();
+            if path.as_os_str().is_empty() {
+                continue;
+            }
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            match ext.as_str() {
+                "png" | "jpg" | "jpeg" | "webp" | "bmp" => {
+                    self.load_underlay_path(ctx, &path);
+                }
+                "json" | "txt" | "md" => {
+                    if let Ok(text) = std::fs::read_to_string(&path) {
+                        // JSON に "ops" が含まれていれば AI レシピ、そうでなければ文書として開く
+                        let is_recipe = serde_json::from_str::<serde_json::Value>(&text)
+                            .ok()
+                            .is_some_and(|v| v.is_array() || v.get("ops").is_some());
+                        if is_recipe {
+                            match self.apply_recipe_text(&text, true) {
+                                Ok(_) => {
+                                    self.status_message = Some(format!(
+                                        "ドロップされたレシピを適用しました: {}",
+                                        path.file_name()
+                                            .and_then(|s| s.to_str())
+                                            .unwrap_or("recipe.json")
+                                    ));
+                                }
+                                Err(e) => {
+                                    self.status_message = Some(format!("レシピ適用エラー: {e}"));
+                                }
+                            }
+                        } else {
+                            self.request_action(PendingAction::OpenPath(path), ctx);
+                        }
+                    }
+                }
+                _ => {
+                    self.status_message = Some(format!("未対応のファイル形式です: .{ext}"));
+                }
+            }
+        }
+    }
+
+    fn save_current_snapshot(&mut self) {
+        if self.snapshots.len() >= MAX_SNAPSHOTS {
+            self.status_message = Some(format!(
+                "スナップショットは最大 {} 件までです（不要な案を削除してください）",
+                MAX_SNAPSHOTS
+            ));
+            return;
+        }
+        let name = format!("案 {}", self.snapshots.len() + 1);
+        self.snapshots
+            .push(Snapshot::new(name.clone(), self.doc.clone()));
+        self.status_message = Some(format!("スナップショットを保存しました: {name}"));
+    }
+
+    fn save_custom_palette(&mut self, name: String) {
+        let used = self.doc.used_colors_in_grid(&self.cache.cells);
+        let mut colors: Vec<String> = used.into_iter().map(|(hex, _)| hex).collect();
+        if colors.is_empty() {
+            colors = self
+                .settings
+                .recent_colors
+                .iter()
+                .map(|&rgb| format_hex_color(rgb))
+                .collect();
+        }
+        if colors.is_empty() {
+            colors.push(format_hex_color(self.active_color_rgb));
+        }
+        colors.truncate(10);
+        let ci = self.settings.save_custom_palette(name, colors);
+        self.settings.save();
+        self.palette_preset_idx = PALETTE_PRESETS.len() + ci;
+        self.custom_palette_name.clear();
+        let saved_name = self.settings.custom_palettes[ci].name.clone();
+        self.status_message = Some(format!("カスタムパレットを保存しました: {saved_name}"));
     }
 
     fn save_document(&mut self, save_as: bool) -> bool {
@@ -649,6 +890,7 @@ impl GridMarkApp {
         match self.doc.save_to_file(&path) {
             Ok(()) => {
                 self.current_path = Some(path.clone());
+                self.last_file_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
                 self.dirty = false;
                 self.flush_autosave_now();
                 self.settings.push_recent_file(&path);
@@ -1173,6 +1415,8 @@ impl eframe::App for GridMarkApp {
         self.handle_close_request(&ctx);
         self.handle_shortcuts(&ctx);
         self.maybe_flush_autosave();
+        self.check_file_reload(&ctx);
+        self.handle_dropped_files(&ctx);
 
         // タイトル更新（未保存マーク付き）
         let title = match (&self.current_path, self.dirty) {
@@ -1207,6 +1451,10 @@ impl eframe::App for GridMarkApp {
                         ui.close();
                         self.request_action(PendingAction::LoadSample, &ctx);
                     }
+                    if ui.button(i18n::MENU_GALLERY).clicked() {
+                        ui.close();
+                        self.gallery_window.open = true;
+                    }
                     if ui.button(i18n::MENU_APPLY_RECIPE).clicked() {
                         ui.close();
                         self.recipe_window.open = true;
@@ -1216,6 +1464,7 @@ impl eframe::App for GridMarkApp {
                         ui.close();
                         self.request_action(PendingAction::OpenDocument, &ctx);
                     }
+                    ui.checkbox(&mut self.watch_current_file, i18n::MENU_WATCH_FILE);
                     if ui.button(i18n::MENU_SAVE).clicked() {
                         ui.close();
                         self.save_document(false);
@@ -1295,6 +1544,23 @@ impl eframe::App for GridMarkApp {
                         ui.close();
                         self.clear_current_grid();
                     }
+                    ui.separator();
+                    if ui.button(i18n::MENU_GENERATOR).clicked() {
+                        ui.close();
+                        self.generator_window.open = true;
+                    }
+                    if ui.button(i18n::MENU_SNAPSHOT_SAVE).clicked() {
+                        ui.close();
+                        self.save_current_snapshot();
+                    }
+                    if ui.button(i18n::MENU_SNAPSHOTS).clicked() {
+                        ui.close();
+                        self.show_snapshots = true;
+                    }
+                    if ui.button(i18n::MENU_PREVIEW_WINDOW).clicked() {
+                        ui.close();
+                        self.preview_window.open = true;
+                    }
                 });
 
                 ui.menu_button(i18n::MENU_HELP, |ui| {
@@ -1322,6 +1588,12 @@ impl eframe::App for GridMarkApp {
         let prev_grid = self.doc.grid.clone();
         let prev_symmetry = self.doc.symmetry;
         let prev_background = self.doc.background;
+        let finish_preview_tex = self.export_preview_cache.texture_id(
+            &ctx,
+            &self.doc,
+            &self.cache.cells,
+            &self.export_opts,
+        );
 
         let panel_actions = egui::Panel::right("control_panel")
             .resizable(false)
@@ -1333,6 +1605,8 @@ impl eframe::App for GridMarkApp {
                     meshes: &self.cache.meshes,
                     active_color_rgb: &mut self.active_color_rgb,
                     palette_preset_idx: &mut self.palette_preset_idx,
+                    custom_palettes: &self.settings.custom_palettes,
+                    custom_palette_name: &mut self.custom_palette_name,
                     tool: &mut self.tool,
                     show_grid_lines: &mut self.show_grid_lines,
                     export_opts: &mut self.export_opts,
@@ -1341,12 +1615,17 @@ impl eframe::App for GridMarkApp {
                     eraser_size: self.settings.eraser_size(),
                     selection_len: self.selection.len(),
                     underlay: self.underlay.as_mut(),
+                    trace_max_colors: &mut self.trace_max_colors,
+                    trace_ignore_white: &mut self.trace_ignore_white,
+                    trace_use_palette: &mut self.trace_use_palette,
                     carry_over_on_grid_switch: &mut self.carry_over_on_grid_switch,
                     png_size: &mut self.png_size,
                     zoom: self.view.zoom,
                     used_colors: &used_colors,
                     can_undo: self.history.can_undo(),
                     can_redo: self.history.can_redo(),
+                    snapshot_count: self.snapshots.len(),
+                    finish_preview_tex,
                     cell_count: self.cache.cells.len(),
                     filled_count: filled_in_current,
                     status_message: self.status_message.as_deref(),
@@ -1470,11 +1749,36 @@ impl eframe::App for GridMarkApp {
         if panel_actions.open_variations {
             self.show_variations = true;
         }
+        if panel_actions.open_generator {
+            self.generator_window.open = true;
+        }
+        if panel_actions.save_snapshot {
+            self.save_current_snapshot();
+        }
+        if panel_actions.open_snapshots {
+            self.show_snapshots = true;
+        }
+        if panel_actions.open_preview_window {
+            self.preview_window.open = true;
+        }
+        if let Some(name) = panel_actions.save_custom_palette {
+            self.save_custom_palette(name);
+        }
+        if let Some(ci) = panel_actions.delete_custom_palette
+            && self.settings.remove_custom_palette(ci)
+        {
+            self.settings.save();
+            self.palette_preset_idx = 0;
+            self.status_message = Some("カスタムパレットを削除しました".to_string());
+        }
         if panel_actions.load_underlay {
             self.load_underlay(&ctx);
         }
         if panel_actions.clear_underlay {
             self.underlay = None;
+        }
+        if let Some((max_colors, ignore_white, use_palette)) = panel_actions.trace_underlay {
+            self.trace_underlay_to_grid(max_colors, ignore_white, use_palette);
         }
         // グリッドが変わったら選択範囲（セル番号）は無効になる
         if self.selection_grid != self.cache.params {
@@ -1578,6 +1882,75 @@ impl eframe::App for GridMarkApp {
         }
         if let Some(action) = show_recipe_window(&ctx, &mut self.recipe_window) {
             self.handle_recipe_action(action, &ctx);
+        }
+        if let Some(template_doc) = show_gallery_window(&ctx, &mut self.gallery_window) {
+            self.history.push(self.doc.clone());
+            self.doc = template_doc;
+            self.cache.ensure_up_to_date(&self.doc.grid);
+            self.density_session = None;
+            self.selection.clear();
+            self.select_drag = None;
+            self.mark_dirty();
+            self.gallery_window.open = false;
+            self.status_message =
+                Some("テンプレートを適用しました（元に戻すで取り消せます）".to_string());
+        }
+        let palette_colors = self.current_palette_colors();
+        if let Some(fills) = show_generator_window(
+            &ctx,
+            &mut self.generator_window,
+            &self.doc,
+            &self.cache.cells,
+            &self.cache.meshes,
+            &self.cache.spatial,
+            &self.cache.adjacency,
+            &palette_colors,
+        ) {
+            self.history.push(self.doc.clone());
+            self.doc.fills = fills;
+            self.mark_dirty();
+            self.status_message =
+                Some("ランダム案を適用しました（元に戻すで取り消せます）".to_string());
+        }
+        if self.show_snapshots {
+            let mut open = true;
+            if let Some(action) =
+                show_snapshots_window(&ctx, &mut open, &mut self.snapshots, &self.doc)
+            {
+                match action {
+                    SnapshotAction::SaveCurrent => self.save_current_snapshot(),
+                    SnapshotAction::Restore(idx) => {
+                        if let Some(snap) = self.snapshots.get(idx) {
+                            let name = snap.name.clone();
+                            let next_doc = snap.doc.clone();
+                            self.history.push(self.doc.clone());
+                            self.doc = next_doc;
+                            self.cache.ensure_up_to_date(&self.doc.grid);
+                            self.density_session = None;
+                            self.selection.clear();
+                            self.select_drag = None;
+                            self.mark_dirty();
+                            self.status_message =
+                                Some(format!("スナップショット「{name}」へ切り替えました"));
+                        }
+                    }
+                    SnapshotAction::Delete(idx) => {
+                        if idx < self.snapshots.len() {
+                            self.snapshots.remove(idx);
+                        }
+                    }
+                }
+            }
+            self.show_snapshots = open;
+        }
+        if self.preview_window.open {
+            let tex = self.export_preview_cache.texture_id(
+                &ctx,
+                &self.doc,
+                &self.cache.cells,
+                &self.export_opts,
+            );
+            show_preview_window(&ctx, &mut self.preview_window, tex);
         }
         self.show_unsaved_dialog(&ctx);
         self.show_shortcuts_dialog(&ctx);

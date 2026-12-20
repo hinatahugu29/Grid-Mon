@@ -6,11 +6,13 @@ pub mod document;
 pub mod export_common;
 pub mod export_png;
 pub mod export_svg;
+pub mod generate;
 pub mod geometry;
 pub mod grids;
 pub mod script;
 pub mod selection;
 pub mod shapes;
+pub mod trace;
 
 /// 論理キャンバスサイズ（SVG 準拠 1000 x 1000）。
 pub const CANVAS_SIZE: f64 = 1000.0;

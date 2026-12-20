@@ -278,7 +278,7 @@ pub struct GridContext {
 impl GridContext {
     pub fn new(params: &GridParams) -> Self {
         let cells = generate_cells(params);
-        let grid_dim = if cells.len() > 1000 { 32 } else { 16 };
+        let grid_dim = SpatialIndex::recommended_dim(cells.len());
         let spatial = SpatialIndex::build(&cells, CANVAS_SIZE, CANVAS_SIZE, grid_dim);
         let adjacency = build_adjacency(&cells);
         let cell_size = typical_cell_size(&cells);
@@ -877,11 +877,11 @@ fn serde_plain<T: Serialize>(v: &T) -> String {
         .unwrap_or_default()
 }
 
-/// 文字の図の既定の大きさ。四角系は 1 文字 = 1 マス、その他は密度の 2 倍（最大 48）。
+/// 文字の図の既定の大きさ。四角系は 1 文字 = 1 マス（最大 48）、その他は密度の 2 倍（最大 48）。
 pub fn default_text_size(doc: &Document) -> usize {
     let d = doc.grid.clamped_density() as usize;
     match doc.grid.grid_type {
-        GridType::Square | GridType::CircleInSquare => d,
+        GridType::Square | GridType::CircleInSquare => d.min(48),
         _ => (d * 2).min(48),
     }
 }

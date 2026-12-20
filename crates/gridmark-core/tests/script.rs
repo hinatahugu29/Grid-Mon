@@ -94,7 +94,7 @@ fn warnings_do_not_abort_and_grid_change_carries() {
     assert_eq!(report.ops_applied, 8);
     assert_eq!(report.warnings.len(), 3, "{:?}", report.warnings);
     assert_eq!(doc.grid.grid_type, GridType::Hex);
-    assert_eq!(doc.grid.density, 24);
+    assert_eq!(doc.grid.density, gridmark_core::grids::GridParams::MAX_DENSITY);
     assert_eq!(doc.layer_count(), 2);
     assert_eq!(doc.layers[1].name, "上");
 }

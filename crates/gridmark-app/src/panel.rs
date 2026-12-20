@@ -13,6 +13,8 @@ use gridmark_core::selection::SelectionTransform;
 
 use crate::canvas::PaintTool;
 use crate::i18n;
+use crate::preview_window::draw_textured_preview;
+use crate::settings::CustomPalette;
 use crate::underlay::Underlay;
 
 /// クリックで色を選べる小さな色見本の列を描画し、クリックされた色を返す。
@@ -109,6 +111,12 @@ pub struct PanelActions {
     pub clear_selection: bool,
     pub select_all: bool,
     pub open_variations: bool,
+    pub open_generator: bool,
+    pub open_snapshots: bool,
+    pub save_snapshot: bool,
+    pub open_preview_window: bool,
+    pub save_custom_palette: Option<String>,
+    pub delete_custom_palette: Option<usize>,
     pub layer_select: Option<usize>,
     pub layer_visibility: Option<(usize, bool)>,
     pub layer_add: bool,
@@ -117,9 +125,11 @@ pub struct PanelActions {
     pub layer_merge_down: bool,
     pub load_underlay: bool,
     pub clear_underlay: bool,
+    /// 自動グリッド化（max_colors, ignore_white_bg, use_palette）。
+    pub trace_underlay: Option<(usize, bool, bool)>,
 }
 
-pub const PNG_SIZES: [u32; 3] = [512, 1024, 2048];
+pub const PNG_SIZES: [u32; 4] = [512, 1024, 2048, 4096];
 
 /// パネル描画に必要な状態参照。
 pub struct PanelState<'a> {
@@ -128,6 +138,8 @@ pub struct PanelState<'a> {
     pub meshes: &'a [CellRenderMesh],
     pub active_color_rgb: &'a mut [u8; 3],
     pub palette_preset_idx: &'a mut usize,
+    pub custom_palettes: &'a [CustomPalette],
+    pub custom_palette_name: &'a mut String,
     pub tool: &'a mut PaintTool,
     pub brush_size: u8,
     pub eraser_size: u8,
@@ -136,12 +148,17 @@ pub struct PanelState<'a> {
     pub recent_colors: &'a [[u8; 3]],
     pub selection_len: usize,
     pub underlay: Option<&'a mut Underlay>,
+    pub trace_max_colors: &'a mut usize,
+    pub trace_ignore_white: &'a mut bool,
+    pub trace_use_palette: &'a mut bool,
     pub carry_over_on_grid_switch: &'a mut bool,
     pub png_size: &'a mut u32,
     pub zoom: f32,
     pub used_colors: &'a [(String, usize)],
     pub can_undo: bool,
     pub can_redo: bool,
+    pub snapshot_count: usize,
+    pub finish_preview_tex: Option<egui::TextureId>,
     pub cell_count: usize,
     pub filled_count: usize,
     pub status_message: Option<&'a str>,
@@ -182,9 +199,27 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
                 &mut state.doc.grid.density,
                 GridParams::MIN_DENSITY..=GridParams::MAX_DENSITY,
             )
+            .logarithmic(true)
             .step_by(1.0),
         );
         actions.density_dragging = density_resp.dragged();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            for d in [8_u32, 16, 24, 32, 48, 64, 96] {
+                if ui
+                    .selectable_label(state.doc.grid.density == d, format!("{d}"))
+                    .on_hover_text(if d >= 32 {
+                        "高解像度（AI作図・精密トレース向け）"
+                    } else {
+                        "標準解像度（ロゴ・アイコン向け）"
+                    })
+                    .clicked()
+                    && state.doc.grid.density != d
+                {
+                    state.doc.grid.density = d;
+                }
+            }
+        });
         if state.doc.grid.density != prev_density {
             actions.grid_changed = true;
             actions.doc_changed = true;
@@ -282,22 +317,58 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
             ui.small(i18n::HINT_SELECTION);
         }
 
-        // パレットプリセット切替
-        let preset_idx = (*state.palette_preset_idx).min(PALETTE_PRESETS.len() - 1);
+        // パレットプリセット＋カスタムパレット切替
+        let total_palettes = PALETTE_PRESETS.len() + state.custom_palettes.len();
+        let palette_idx = (*state.palette_preset_idx).min(total_palettes.saturating_sub(1));
+        *state.palette_preset_idx = palette_idx;
+        let selected_palette_name = if palette_idx < PALETTE_PRESETS.len() {
+            PALETTE_PRESETS[palette_idx].name
+        } else {
+            state.custom_palettes[palette_idx - PALETTE_PRESETS.len()]
+                .name
+                .as_str()
+        };
         ui.horizontal(|ui| {
             ui.small(i18n::LABEL_PALETTE_PRESET);
             egui::ComboBox::from_id_salt("palette_preset_combo")
-                .selected_text(PALETTE_PRESETS[preset_idx].name)
+                .selected_text(selected_palette_name)
                 .width(120.0)
                 .show_ui(ui, |ui| {
                     for (idx, preset) in PALETTE_PRESETS.iter().enumerate() {
                         ui.selectable_value(state.palette_preset_idx, idx, preset.name);
                     }
+                    if !state.custom_palettes.is_empty() {
+                        ui.separator();
+                        for (ci, cp) in state.custom_palettes.iter().enumerate() {
+                            ui.selectable_value(
+                                state.palette_preset_idx,
+                                PALETTE_PRESETS.len() + ci,
+                                format!("★ {}", cp.name),
+                            );
+                        }
+                    }
                 });
+            if palette_idx >= PALETTE_PRESETS.len()
+                && ui
+                    .small_button("削除")
+                    .on_hover_text("選択中のカスタムパレットを削除します")
+                    .clicked()
+            {
+                actions.delete_custom_palette = Some(palette_idx - PALETTE_PRESETS.len());
+            }
         });
 
-        let current_palette =
-            &PALETTE_PRESETS[(*state.palette_preset_idx).min(PALETTE_PRESETS.len() - 1)].colors;
+        let current_palette: Vec<String> = if palette_idx < PALETTE_PRESETS.len() {
+            PALETTE_PRESETS[palette_idx]
+                .colors
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect()
+        } else {
+            state.custom_palettes[palette_idx - PALETTE_PRESETS.len()]
+                .colors
+                .clone()
+        };
         let active_hex = format_hex_color(*state.active_color_rgb);
         egui::Grid::new("palette_grid")
             .spacing(Vec2::splat(6.0))
@@ -321,7 +392,12 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
                         .rect_stroke(rect, 4.0, stroke, egui::StrokeKind::Inside);
 
                     let key_label = if i == 9 { 0 } else { i + 1 };
-                    let resp = resp.on_hover_text(format!("{hex} (キー: {key_label})"));
+                    let tip = if i < 10 {
+                        format!("{hex} (キー: {key_label})")
+                    } else {
+                        hex.clone()
+                    };
+                    let resp = resp.on_hover_text(tip);
 
                     if resp.clicked() {
                         *state.active_color_rgb = [r, g, b];
@@ -334,6 +410,22 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
                     }
                 }
             });
+
+        // カスタムパレット保存
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(state.custom_palette_name)
+                    .hint_text("パレット名")
+                    .desired_width(115.0),
+            );
+            if ui
+                .small_button("使用色を保存")
+                .on_hover_text("現在の図の使用色（なければ最近の色）をカスタムパレットとして保存します")
+                .clicked()
+            {
+                actions.save_custom_palette = Some(state.custom_palette_name.clone());
+            }
+        });
 
         ui.horizontal(|ui| {
             ui.label(i18n::LABEL_CUSTOM_COLOR);
@@ -529,9 +621,27 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
                 actions.clear_grid = true;
             }
         });
-        if ui.button(i18n::BTN_VARIATIONS).clicked() {
-            actions.open_variations = true;
-        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(i18n::BTN_VARIATIONS).clicked() {
+                actions.open_variations = true;
+            }
+            if ui.button(i18n::BTN_GENERATOR).clicked() {
+                actions.open_generator = true;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui.small_button(i18n::BTN_SNAPSHOT_SAVE).clicked() {
+                actions.save_snapshot = true;
+            }
+            let snap_label = if state.snapshot_count > 0 {
+                format!("{} ({})", i18n::BTN_SNAPSHOTS, state.snapshot_count)
+            } else {
+                i18n::BTN_SNAPSHOTS.to_string()
+            };
+            if ui.small_button(snap_label).clicked() {
+                actions.open_snapshots = true;
+            }
+        });
         ui.separator();
 
         // 7b. 下絵
@@ -562,6 +672,35 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
                         actions.clear_underlay = true;
                     }
                 });
+                // 自動グリッド化（ワンクリック・トレース）
+                ui.add_space(4.0);
+                ui.small("自動グリッド化（トレース）");
+                ui.horizontal_wrapped(|ui| {
+                    ui.small("色数:");
+                    for (label, n) in [
+                        ("そのまま", 0usize),
+                        ("2", 2),
+                        ("4", 4),
+                        ("6", 6),
+                        ("8", 8),
+                        ("16", 16),
+                    ] {
+                        ui.selectable_value(state.trace_max_colors, n, label);
+                    }
+                });
+                ui.checkbox(state.trace_ignore_white, "白背景を除外");
+                ui.checkbox(state.trace_use_palette, "選択中パレットの色に合わせる");
+                if ui
+                    .button(i18n::BTN_TRACE_UNDERLAY)
+                    .on_hover_text("下絵の色を現在のグリッドへ自動で落とし込みます（元に戻す可）")
+                    .clicked()
+                {
+                    actions.trace_underlay = Some((
+                        *state.trace_max_colors,
+                        *state.trace_ignore_white,
+                        *state.trace_use_palette,
+                    ));
+                }
             }
             None => {
                 if ui
@@ -659,20 +798,18 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
         });
         ui.separator();
 
-        // 9. リアルタイム小サイズ・モノクロプレビュー
+        // 9. リアルタイム小サイズ・モノクロ・仕上がりプレビュー
         section_heading(ui, i18n::SEC_PREVIEW);
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                draw_mini_preview(
+                draw_textured_preview(
                     ui,
                     52.0,
-                    state.doc,
-                    state.cells,
-                    state.meshes,
+                    state.finish_preview_tex,
                     Color32::from_rgb(38, 42, 50),
-                    None,
+                    4.0,
                 );
-                ui.small("カラー");
+                ui.small("仕上がり");
             });
             ui.add_space(6.0);
             ui.vertical(|ui| {
@@ -703,18 +840,19 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.add_space(12.0);
-                draw_mini_preview(
+                draw_textured_preview(
                     ui,
                     28.0,
-                    state.doc,
-                    state.cells,
-                    state.meshes,
+                    state.finish_preview_tex,
                     Color32::from_rgb(38, 42, 50),
-                    None,
+                    6.0,
                 );
                 ui.small("極小");
             });
         });
+        if ui.small_button(i18n::BTN_PREVIEW_WINDOW).clicked() {
+            actions.open_preview_window = true;
+        }
         ui.separator();
 
         // 情報・ステータス

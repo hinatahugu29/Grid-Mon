@@ -29,13 +29,25 @@ pub const FAVICON_PNGS: [(u32, &str); 6] = [
     (1024, "icon-1024.png"),
 ];
 
-/// ドキュメントとセル配列から PNG バイト列を生成する（オプション指定あり）。
-pub fn render_png_bytes_with_options(
+/// ドキュメントとセル配列からプリマルチプライド RGBA バッファ（`size * size * 4` バイト）を生成する。
+///
+/// リアルタイムの仕上がりプレビュー（角丸・隙間・トリム反映）にそのまま利用できる。
+pub fn render_rgba_premultiplied_with_options(
     doc: &Document,
     cells: &[Cell],
     size: u32,
     options: &ExportOptions,
-) -> Result<Vec<u8>, String> {
+) -> Result<(u32, Vec<u8>), String> {
+    let pixmap = render_pixmap_with_options(doc, cells, size, options)?;
+    Ok((pixmap.width(), pixmap.data().to_vec()))
+}
+
+fn render_pixmap_with_options(
+    doc: &Document,
+    cells: &[Cell],
+    size: u32,
+    options: &ExportOptions,
+) -> Result<Pixmap, String> {
     let size = size.max(16);
     let mut pixmap =
         Pixmap::new(size, size).ok_or_else(|| "PNG バッファの確保に失敗しました".to_string())?;
@@ -99,6 +111,17 @@ pub fn render_png_bytes_with_options(
         pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
     }
 
+    Ok(pixmap)
+}
+
+/// ドキュメントとセル配列から PNG バイト列を生成する（オプション指定あり）。
+pub fn render_png_bytes_with_options(
+    doc: &Document,
+    cells: &[Cell],
+    size: u32,
+    options: &ExportOptions,
+) -> Result<Vec<u8>, String> {
+    let pixmap = render_pixmap_with_options(doc, cells, size, options)?;
     pixmap
         .encode_png()
         .map_err(|e| format!("PNG のエンコードに失敗しました: {e}"))

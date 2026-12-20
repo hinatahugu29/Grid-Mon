@@ -9,6 +9,10 @@ const MAX_TEXTURE_SIDE: u32 = 2048;
 
 pub struct Underlay {
     pub texture: egui::TextureHandle,
+    /// 自動グリッド化（トレース）用に保持する RGBA ピクセル配列。
+    pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
     /// 画像のアスペクト比（幅 / 高さ）。
     pub aspect: f32,
     pub opacity: f32,
@@ -29,12 +33,17 @@ impl Underlay {
         } else {
             img
         };
-        let rgba = img.to_rgba8();
-        let (w, h) = (rgba.width() as usize, rgba.height() as usize);
-        let color_image = egui::ColorImage::from_rgba_unmultiplied([w, h], rgba.as_raw());
+        let rgba_img = img.to_rgba8();
+        let (w, h) = (rgba_img.width(), rgba_img.height());
+        let raw = rgba_img.into_raw();
+        let color_image =
+            egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &raw);
         let texture = ctx.load_texture("underlay", color_image, egui::TextureOptions::LINEAR);
         Ok(Self {
             texture,
+            rgba: raw,
+            width: w,
+            height: h,
             aspect: w as f32 / h.max(1) as f32,
             opacity: 0.4,
             visible: true,

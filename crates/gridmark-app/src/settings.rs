@@ -12,6 +12,15 @@ use crate::autosave;
 pub const MAX_RECENT_FILES: usize = 8;
 /// 最近使った色の最大件数。
 pub const MAX_RECENT_COLORS: usize = 10;
+/// カスタムパレットの最大保存数。
+pub const MAX_CUSTOM_PALETTES: usize = 16;
+
+/// ユーザーが保存したカスタムパレット。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomPalette {
+    pub name: String,
+    pub colors: Vec<String>,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -25,6 +34,9 @@ pub struct AppSettings {
     /// 消しゴムの太さ（ペンとは別に覚える）。
     #[serde(default)]
     pub eraser_size: u8,
+    /// ユーザー定義のカスタムパレット一覧。
+    #[serde(default)]
+    pub custom_palettes: Vec<CustomPalette>,
 }
 
 impl AppSettings {
@@ -92,5 +104,33 @@ impl AppSettings {
         self.recent_colors.insert(0, rgb);
         self.recent_colors.truncate(MAX_RECENT_COLORS);
         true
+    }
+
+    /// カスタムパレットを追加（同名があれば上書き）し、そのインデックスを返す。
+    pub fn save_custom_palette(&mut self, name: String, colors: Vec<String>) -> usize {
+        let name = if name.trim().is_empty() {
+            format!("カスタム {}", self.custom_palettes.len() + 1)
+        } else {
+            name.trim().to_string()
+        };
+        if let Some(idx) = self.custom_palettes.iter().position(|p| p.name == name) {
+            self.custom_palettes[idx].colors = colors;
+            return idx;
+        }
+        if self.custom_palettes.len() >= MAX_CUSTOM_PALETTES {
+            self.custom_palettes.remove(0);
+        }
+        self.custom_palettes.push(CustomPalette { name, colors });
+        self.custom_palettes.len() - 1
+    }
+
+    /// カスタムパレットを削除する。
+    pub fn remove_custom_palette(&mut self, idx: usize) -> bool {
+        if idx < self.custom_palettes.len() {
+            self.custom_palettes.remove(idx);
+            true
+        } else {
+            false
+        }
     }
 }

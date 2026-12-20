@@ -4,10 +4,14 @@
 mod app;
 mod autosave;
 mod canvas;
+mod gallery;
+mod generator_window;
 mod i18n;
 mod panel;
+mod preview_window;
 mod recipe_window;
 mod settings;
+mod snapshots;
 mod underlay;
 mod variations;
 
