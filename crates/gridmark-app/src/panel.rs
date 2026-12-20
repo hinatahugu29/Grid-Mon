@@ -17,7 +17,7 @@ use gridmark_core::selection::SelectionTransform;
 
 use crate::canvas::{GuideToolKind, PaintTool};
 use crate::i18n;
-use crate::preview_window::draw_textured_preview;
+use crate::preview_window::{draw_textured_preview, draw_textured_preview_tinted};
 use crate::settings::CustomPalette;
 use crate::underlay::Underlay;
 
@@ -149,7 +149,8 @@ pub struct PanelState<'a> {
     pub doc: &'a mut Document,
     /// 密度スライダーをドラッグ中で、まだ適用していない値。
     pub density_drag: &'a mut Option<u32>,
-    /// 塗りの描画キャッシュ（単色プレビューに使う。アプリ側で最新にしてから渡す）。
+    /// 塗りの描画キャッシュ（将来の高速プレビュー用に保持）。
+    #[allow(dead_code)]
     pub fill_cache: &'a mut FillRenderCache,
     pub cells: &'a [Cell],
     pub active_color_rgb: &'a mut [u8; 3],
@@ -178,6 +179,7 @@ pub struct PanelState<'a> {
     pub can_redo: bool,
     pub snapshot_count: usize,
     pub finish_preview_tex: Option<egui::TextureId>,
+    pub finish_mask_tex: Option<egui::TextureId>,
     pub cell_count: usize,
     pub filled_count: usize,
     pub status_message: Option<&'a str>,
@@ -1013,51 +1015,61 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
         });
         ui.separator();
 
-        // 9. リアルタイム小サイズ・モノクロ・仕上がりプレビュー
+        // 9. リアルタイム小サイズ・モノクロ・仕上がりプレビュー（クリックで拡大ウィンドウを開く）
         section_heading(ui, i18n::SEC_PREVIEW);
         ui.horizontal_wrapped(|ui| {
             ui.vertical(|ui| {
-                draw_textured_preview(
+                if draw_textured_preview(
                     ui,
                     52.0,
                     state.finish_preview_tex,
                     Color32::from_rgb(38, 42, 50),
                     4.0,
-                );
+                ) {
+                    actions.open_preview_window = true;
+                }
                 ui.small("仕上がり");
             });
             ui.add_space(4.0);
             ui.vertical(|ui| {
-                draw_cached_mini_preview(
+                if draw_textured_preview_tinted(
                     ui,
                     52.0,
-                    state.fill_cache,
+                    state.finish_mask_tex,
                     Color32::WHITE,
                     Color32::from_rgb(15, 23, 42),
-                );
+                    4.0,
+                ) {
+                    actions.open_preview_window = true;
+                }
                 ui.small("単色(白)");
             });
             ui.add_space(4.0);
             ui.vertical(|ui| {
-                draw_cached_mini_preview(
+                if draw_textured_preview_tinted(
                     ui,
                     52.0,
-                    state.fill_cache,
+                    state.finish_mask_tex,
                     Color32::from_rgb(15, 23, 42),
                     Color32::WHITE,
-                );
+                    4.0,
+                ) {
+                    actions.open_preview_window = true;
+                }
                 ui.small("単色(黒)");
             });
             ui.add_space(4.0);
             ui.vertical(|ui| {
                 ui.add_space(12.0);
-                draw_textured_preview(
+                if draw_textured_preview(
                     ui,
                     28.0,
                     state.finish_preview_tex,
                     Color32::from_rgb(38, 42, 50),
                     6.0,
-                );
+                ) {
+                    actions.open_preview_window = true;
+                }
                 ui.small("極小");
             });
         });
@@ -1082,23 +1094,6 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
 
 fn section_heading(ui: &mut egui::Ui, title: &str) {
     ui.strong(title);
-}
-
-/// 描画キャッシュを使った単色の小さなプレビュー（高密度でも毎フレーム組み直さない）。
-fn draw_cached_mini_preview(
-    ui: &mut egui::Ui,
-    size: f32,
-    cache: &mut FillRenderCache,
-    bg_color: Color32,
-    color: Color32,
-) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, bg_color);
-    let mesh = cache.placed_mesh(rect, Some(color));
-    if !mesh.is_empty() {
-        painter.add(Shape::Mesh(mesh));
-    }
 }
 
 pub fn draw_mini_preview(

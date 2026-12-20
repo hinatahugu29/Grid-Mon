@@ -22,9 +22,14 @@ type PreviewResult = Result<(u32, Vec<u8>), String>;
 ///
 /// 文書のリビジョンと書き出し設定が変わったときだけ作り直す。セル数が多いときは、
 /// 変更が落ち着いてから別スレッドでラスタライズし、描画を止めないようにする。
+/// 透明背景でラスタライズした RGBA から「背景合成済み仕上がり」と「単色シルエット用白マスク」を
+/// 1 回のラスタライズで同時に生成する。
 pub struct ExportPreviewCache {
     tex_size: u32,
+    /// true のとき文書背景を合成せず透明背景のまま出力する（メインキャンバス重ね描き用）。
+    force_transparent: bool,
     texture: Option<egui::TextureHandle>,
+    mask_texture: Option<egui::TextureHandle>,
     built_key: Option<PreviewKey>,
     seen_key: Option<PreviewKey>,
     changed_at: Instant,
@@ -33,15 +38,17 @@ pub struct ExportPreviewCache {
 
 impl Default for ExportPreviewCache {
     fn default() -> Self {
-        Self::with_size(PREVIEW_TEX_SIZE)
+        Self::with_size(PREVIEW_TEX_SIZE, false)
     }
 }
 
 impl ExportPreviewCache {
-    pub fn with_size(tex_size: u32) -> Self {
+    pub fn with_size(tex_size: u32, force_transparent: bool) -> Self {
         Self {
             tex_size,
+            force_transparent,
             texture: None,
+            mask_texture: None,
             built_key: None,
             seen_key: None,
             changed_at: Instant::now(),
@@ -58,10 +65,43 @@ impl ExportPreviewCache {
         cells: &[Cell],
         opts: &ExportOptions,
     ) -> Option<egui::TextureId> {
+        self.ensure_textures(ctx, rev, doc, cells, opts);
+        self.texture.as_ref().map(|t| t.id())
+    }
+
+    /// 仕上がりテクスチャと単色シルエット用白マスクテクスチャのペアを返す。
+    pub fn textures(
+        &mut self,
+        ctx: &egui::Context,
+        rev: u64,
+        doc: &Document,
+        cells: &[Cell],
+        opts: &ExportOptions,
+    ) -> (Option<egui::TextureId>, Option<egui::TextureId>) {
+        self.ensure_textures(ctx, rev, doc, cells, opts);
+        (
+            self.texture.as_ref().map(|t| t.id()),
+            self.mask_texture.as_ref().map(|t| t.id()),
+        )
+    }
+
+    fn ensure_textures(
+        &mut self,
+        ctx: &egui::Context,
+        rev: u64,
+        doc: &Document,
+        cells: &[Cell],
+        opts: &ExportOptions,
+    ) {
+        let effective_bg = if self.force_transparent {
+            Background::Transparent
+        } else {
+            doc.background
+        };
         let key: PreviewKey = (
             rev,
             doc.grid.clone(),
-            doc.background,
+            effective_bg,
             *opts,
             doc.corner_overrides.clone(),
             self.tex_size,
@@ -78,7 +118,7 @@ impl ExportPreviewCache {
                     let pending_key = pending_key.clone();
                     self.pending = None;
                     if let Ok((side, rgba)) = result {
-                        self.upload(ctx, side, &rgba);
+                        self.upload(ctx, side, &rgba, effective_bg);
                     }
                     self.built_key = Some(pending_key);
                 }
@@ -90,21 +130,28 @@ impl ExportPreviewCache {
         if self.built_key.as_ref() != Some(&key) && self.pending.is_none() {
             let tex_size = self.tex_size;
             if cells.len() <= SYNC_PREVIEW_MAX_CELLS {
+                let mut transparent_doc = doc.clone();
+                transparent_doc.background = Background::Transparent;
                 if let Ok((side, rgba)) =
-                    render_rgba_premultiplied_with_options(doc, cells, tex_size, opts)
+                    render_rgba_premultiplied_with_options(&transparent_doc, cells, tex_size, opts)
                 {
-                    self.upload(ctx, side, &rgba);
+                    self.upload(ctx, side, &rgba, effective_bg);
                 }
                 self.built_key = Some(key);
             } else if self.changed_at.elapsed() >= PREVIEW_DEBOUNCE {
                 let (tx, rx) = mpsc::channel();
-                let doc = doc.clone();
+                let mut transparent_doc = doc.clone();
+                transparent_doc.background = Background::Transparent;
                 let cells = cells.to_vec();
                 let opts = *opts;
                 let repaint = ctx.clone();
                 std::thread::spawn(move || {
-                    let result =
-                        render_rgba_premultiplied_with_options(&doc, &cells, tex_size, &opts);
+                    let result = render_rgba_premultiplied_with_options(
+                        &transparent_doc,
+                        &cells,
+                        tex_size,
+                        &opts,
+                    );
                     let _ = tx.send(result);
                     repaint.request_repaint();
                 });
@@ -113,16 +160,51 @@ impl ExportPreviewCache {
                 ctx.request_repaint_after(PREVIEW_DEBOUNCE.saturating_sub(self.changed_at.elapsed()));
             }
         }
-        self.texture.as_ref().map(|t| t.id())
     }
 
-    fn upload(&mut self, ctx: &egui::Context, side: u32, rgba: &[u8]) {
-        let img = egui::ColorImage::from_rgba_premultiplied([side as usize, side as usize], rgba);
+    fn upload(&mut self, ctx: &egui::Context, side: u32, fg_rgba: &[u8], bg: Background) {
+        // 1. 背景合成済みの仕上がりテクスチャ
+        let composed: Vec<u8> = match bg {
+            Background::Transparent => fg_rgba.to_vec(),
+            Background::White | Background::Black => {
+                let bg_v: u32 = if bg == Background::White { 255 } else { 0 };
+                let mut out = Vec::with_capacity(fg_rgba.len());
+                for px in fg_rgba.as_chunks::<4>().0 {
+                    let inv_a = 255 - px[3] as u32;
+                    let r = (px[0] as u32 + (bg_v * inv_a) / 255).min(255) as u8;
+                    let g = (px[1] as u32 + (bg_v * inv_a) / 255).min(255) as u8;
+                    let b = (px[2] as u32 + (bg_v * inv_a) / 255).min(255) as u8;
+                    out.extend_from_slice(&[r, g, b, 255]);
+                }
+                out
+            }
+        };
+        let img =
+            egui::ColorImage::from_rgba_premultiplied([side as usize, side as usize], &composed);
         match &mut self.texture {
             Some(handle) => handle.set(img, egui::TextureOptions::LINEAR),
             None => {
-                let name = format!("export_finish_preview_{}", self.tex_size);
+                let name = format!("export_finish_preview_{}_{}", self.tex_size, self.force_transparent);
                 self.texture = Some(ctx.load_texture(name, img, egui::TextureOptions::LINEAR));
+            }
+        }
+
+        // 2. 単色シルエット用白マスク（force_transparent のキャンバス用は不要）
+        if !self.force_transparent {
+            let mut mask = Vec::with_capacity(fg_rgba.len());
+            for px in fg_rgba.as_chunks::<4>().0 {
+                let a = px[3];
+                mask.extend_from_slice(&[a, a, a, a]);
+            }
+            let mask_img =
+                egui::ColorImage::from_rgba_premultiplied([side as usize, side as usize], &mask);
+            match &mut self.mask_texture {
+                Some(handle) => handle.set(mask_img, egui::TextureOptions::LINEAR),
+                None => {
+                    let name = format!("export_finish_mask_{}", self.tex_size);
+                    self.mask_texture =
+                        Some(ctx.load_texture(name, mask_img, egui::TextureOptions::LINEAR));
+                }
             }
         }
     }
@@ -145,15 +227,16 @@ impl Default for PreviewWindow {
     }
 }
 
-/// 仕上がりテクスチャを指定の背景・角丸枠で描画する。
-pub fn draw_textured_preview(
+/// 仕上がりテクスチャを指定の背景・角丸枠・ティント色で描画し、クリックされたら true を返す。
+pub fn draw_textured_preview_tinted(
     ui: &mut egui::Ui,
     size: f32,
     tex_id: Option<egui::TextureId>,
     bg_color: Color32,
+    tint: Color32,
     rounding: f32,
-) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::click());
     let painter = ui.painter_at(rect);
     let cr = CornerRadius::same(rounding.round().clamp(0.0, 255.0) as u8);
     painter.rect_filled(rect, cr, bg_color);
@@ -169,15 +252,36 @@ pub fn draw_textured_preview(
             0.0
         };
         let img_rect = rect.shrink(inset);
-        painter.image(tex, img_rect, uv, Color32::WHITE);
+        painter.image(tex, img_rect, uv, tint);
     }
 
     painter.rect_stroke(
         rect,
         cr,
-        Stroke::new(1.0, Color32::from_gray(85)),
+        Stroke::new(
+            if resp.hovered() { 1.5 } else { 1.0 },
+            if resp.hovered() {
+                Color32::from_rgb(56, 189, 248)
+            } else {
+                Color32::from_gray(85)
+            },
+        ),
         egui::StrokeKind::Inside,
     );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("クリックで拡大プレビューを開く")
+        .clicked()
+}
+
+/// 仕上がりテクスチャを指定の背景・角丸枠で描画する。
+pub fn draw_textured_preview(
+    ui: &mut egui::Ui,
+    size: f32,
+    tex_id: Option<egui::TextureId>,
+    bg_color: Color32,
+    rounding: f32,
+) -> bool {
+    draw_textured_preview_tinted(ui, size, tex_id, bg_color, Color32::WHITE, rounding)
 }
 
 /// アイコン枠・ロックアッププレビューウィンドウを描画する。

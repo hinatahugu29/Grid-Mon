@@ -205,7 +205,7 @@ impl GridMarkApp {
             palette_preset_idx: 0,
             tool: PaintTool::Brush,
             show_grid_lines: true,
-            show_fillet_preview: false,
+            show_fillet_preview: true,
             png_size: DEFAULT_PNG_SIZE,
             stroke_snapshot: None,
             stroke_changed: false,
@@ -233,7 +233,7 @@ impl GridMarkApp {
             generator_window: GeneratorWindow::default(),
             preview_window: PreviewWindow::default(),
             export_preview_cache: ExportPreviewCache::default(),
-            canvas_finish_cache: ExportPreviewCache::with_size(640),
+            canvas_finish_cache: ExportPreviewCache::with_size(1024, true),
             snapshots: Vec::new(),
             show_snapshots: false,
             current_path: None,
@@ -1816,6 +1816,17 @@ impl eframe::App for GridMarkApp {
                     }
                 });
 
+                ui.separator();
+                ui.toggle_value(&mut self.show_fillet_preview, "仕上がり表示 (K)")
+                    .on_hover_text("角丸・面取り・セルの隙間をメインキャンバスへリアルタイム反映します");
+                if ui
+                    .button("拡大プレビュー")
+                    .on_hover_text("アイコン枠・ロックアップ・仕上がりプレビューウィンドウを開きます")
+                    .clicked()
+                {
+                    self.preview_window.open = true;
+                }
+
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.small(i18n::HINT_CONTROLS);
                 });
@@ -1836,7 +1847,7 @@ impl eframe::App for GridMarkApp {
         let prev_symmetry = self.doc.symmetry;
         let prev_background = self.doc.background;
         let prev_export = self.doc.export;
-        let finish_preview_tex = self.export_preview_cache.texture_id(
+        let (finish_preview_tex, finish_mask_tex) = self.export_preview_cache.textures(
             &ctx,
             self.doc_rev,
             &self.doc,
@@ -1881,6 +1892,7 @@ impl eframe::App for GridMarkApp {
                     can_redo: self.history.can_redo(),
                     snapshot_count: self.snapshots.len(),
                     finish_preview_tex,
+                    finish_mask_tex,
                     cell_count: self.cache.cells.len(),
                     filled_count: filled_in_current,
                     status_message: self.status_message.as_deref(),
@@ -2103,8 +2115,13 @@ impl eframe::App for GridMarkApp {
             self.last_paint_pos = None;
         }
 
-        // キャンバス上の仕上がり（角丸・隙間反映）テクスチャ（角丸ツール中または表示 ON のとき）
-        let show_canvas_finish = self.show_fillet_preview || self.tool == PaintTool::Fillet;
+        // キャンバス上の仕上がり（角丸・面取り・隙間反映）テクスチャ
+        // 加工が 1 つも設定されていないときは生メッシュをそのまま描画し、負荷ゼロを維持する
+        let has_finish_effect = self.doc.export.corner > 0.0
+            || self.doc.export.gap > 0.0
+            || !self.doc.corner_overrides.is_empty();
+        let show_canvas_finish =
+            (self.show_fillet_preview || self.tool == PaintTool::Fillet) && has_finish_effect;
         let canvas_finish_tex = if show_canvas_finish {
             let mut canvas_opts = self.doc.export;
             // キャンバス全体座標（0..1000）とぴったり重ねるため trim は無効にする
