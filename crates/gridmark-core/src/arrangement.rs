@@ -656,6 +656,8 @@ pub fn snap_guide_point(
 /// 定番のロゴコンストラクション用ガイドプリセットを生成する。
 pub fn preset_guides(preset: GuidePreset) -> Vec<GuideShape> {
     let r_max = DRAW_SIZE * 0.45;
+    // GOLDEN_RATIO is not in every supported toolchain yet, so keep the literal.
+    #[allow(clippy::approx_constant)]
     let phi = 1.618_033_988_75;
     match preset {
         GuidePreset::GoldenCircles => vec![
