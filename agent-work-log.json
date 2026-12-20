@@ -406,5 +406,24 @@
       "テスト 2 件追加"
     ],
     "notes": "レシピ画面の目視確認は未実施（起動のみ確認）。説明書は include_str! でアプリに埋め込んでいる。"
+  },
+  {
+    "timestamp": "2026-12-20T20:00:00+09:00",
+    "user_request_summary": "書き出し欄のコピーに、JSON と PNG もあると楽ではないかという提案。",
+    "task_summary": "書き出し欄とファイルメニューに『PNG コピー』『JSON コピー』を追加。",
+    "status": "completed",
+    "files_changed": [
+      "crates/gridmark-app/src/app.rs",
+      "crates/gridmark-app/src/panel.rs",
+      "crates/gridmark-app/src/i18n.rs",
+      "README.md",
+      "agent-work-log.json"
+    ],
+    "executed_actions": [
+      "PNG は書き出しと同じ設定・大きさで描画し、egui の copy_image でクリップボードへ（eframe の arboard image-data 機能が有効なことを確認）",
+      "JSON は保存ファイルと同じ内容をテキストとしてコピー",
+      "書き出しボタンを SVG / PNG / JSON・favicon の 3 行に整理"
+    ],
+    "notes": "クリップボードへの画像コピーは実機での貼り付け確認を未実施。"
   }
 ]

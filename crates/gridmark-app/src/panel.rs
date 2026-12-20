@@ -101,6 +101,8 @@ pub struct PanelActions {
     pub export_svg: bool,
     pub copy_svg: bool,
     pub export_png: bool,
+    pub copy_png: bool,
+    pub copy_json: bool,
     pub export_favicon: bool,
     pub selection_transform: Option<SelectionTransform>,
     pub delete_selection: bool,
@@ -630,8 +632,26 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
             if ui.button(i18n::BTN_COPY_SVG).clicked() {
                 actions.copy_svg = true;
             }
+        });
+        ui.horizontal_wrapped(|ui| {
             if ui.button(i18n::BTN_EXPORT_PNG).clicked() {
                 actions.export_png = true;
+            }
+            if ui
+                .button(i18n::BTN_COPY_PNG)
+                .on_hover_text("上で選んだ大きさの PNG 画像をクリップボードへコピーします")
+                .clicked()
+            {
+                actions.copy_png = true;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button(i18n::BTN_COPY_JSON)
+                .on_hover_text("保存ファイルと同じ内容（JSON）をクリップボードへコピーします")
+                .clicked()
+            {
+                actions.copy_json = true;
             }
             if ui.button(i18n::BTN_EXPORT_FAVICON).clicked() {
                 actions.export_favicon = true;

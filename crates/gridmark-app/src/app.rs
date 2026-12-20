@@ -12,6 +12,7 @@ use gridmark_core::document::{
 use gridmark_core::export_common::ExportOptions;
 use gridmark_core::export_png::{
     DEFAULT_PNG_SIZE, export_favicon_set, export_png_to_file_with_options,
+    render_png_bytes_with_options,
 };
 use gridmark_core::export_svg::{
     SvgExportOptions, export_svg_to_file_with_options, render_svg_from_cells_with_options,
@@ -697,6 +698,48 @@ impl GridMarkApp {
         self.status_message = Some("SVG をクリップボードへコピーしました".to_string());
     }
 
+    /// PNG 画像（書き出し設定・大きさは PNG 書き出しと同じ）をクリップボードへコピーする。
+    fn copy_png_to_clipboard(&mut self, ctx: &egui::Context) {
+        let result = render_png_bytes_with_options(
+            &self.doc,
+            &self.cache.cells,
+            self.png_size,
+            &self.export_opts,
+        )
+        .and_then(|bytes| {
+            image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+                .map_err(|e| e.to_string())
+        });
+        match result {
+            Ok(img) => {
+                let rgba = img.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                ctx.copy_image(egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()));
+                self.status_message = Some(format!(
+                    "PNG ({0}×{0}) をクリップボードへコピーしました",
+                    self.png_size
+                ));
+            }
+            Err(err) => {
+                self.status_message = Some(format!("PNG コピーエラー: {err}"));
+            }
+        }
+    }
+
+    /// 保存ファイルと同じ JSON をクリップボードへコピーする。
+    fn copy_json_to_clipboard(&mut self, ctx: &egui::Context) {
+        match self.doc.to_json_pretty() {
+            Ok(json) => {
+                ctx.copy_text(json);
+                self.status_message =
+                    Some("保存データ（JSON）をクリップボードへコピーしました".to_string());
+            }
+            Err(err) => {
+                self.status_message = Some(format!("JSON コピーエラー: {err}"));
+            }
+        }
+    }
+
     fn export_png(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("PNG 画像", &["png"])
@@ -1218,6 +1261,14 @@ impl eframe::App for GridMarkApp {
                         ui.close();
                         self.export_png();
                     }
+                    if ui.button(i18n::MENU_COPY_PNG).clicked() {
+                        ui.close();
+                        self.copy_png_to_clipboard(&ctx);
+                    }
+                    if ui.button(i18n::MENU_COPY_JSON).clicked() {
+                        ui.close();
+                        self.copy_json_to_clipboard(&ctx);
+                    }
                     if ui.button(i18n::MENU_EXPORT_FAVICON).clicked() {
                         ui.close();
                         self.export_favicon();
@@ -1362,6 +1413,12 @@ impl eframe::App for GridMarkApp {
         }
         if panel_actions.export_png {
             self.export_png();
+        }
+        if panel_actions.copy_png {
+            self.copy_png_to_clipboard(&ctx);
+        }
+        if panel_actions.copy_json {
+            self.copy_json_to_clipboard(&ctx);
         }
         if panel_actions.export_favicon {
             self.export_favicon();
