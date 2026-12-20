@@ -52,6 +52,7 @@ Cargo ワークスペースによる 3 クレート構成です（GUI に依存�
 - `crates/gridmark-cli`: AI・スクリプト向けのコマンドラインツールと MCP サーバー（バイナリ名: `grid-mon-cli`）
 - `docs/ai-guide.md`: レシピ（操作スクリプト）の書き方をまとめた AI 向けの説明書（CLI・MCP 向け）
 - `docs/ai-chat-prompt.md`: チャット AI にそのまま渡す説明書（レシピの JSON を出力させる）
+- `docs/mcp-setup.md`: AI クライアントに MCP サーバーとして登録する手順書（人向け）
 - `examples/recipes/`: レシピの作例
 
 ## ビルドと実行
@@ -148,8 +149,11 @@ grid-mon-cli apply recipe.json -o out.json --strict
 
 `grid-mon-cli mcp` で MCP サーバーとして起動します。Claude Desktop や Claude Code などの MCP クライアントから、
 `get_guide` / `new_document` / `open_document` / `apply_recipe` / `trace_image`（画像をグリッドへトレース）/
-`render_preview`（プレビュー画像を返す）/ `describe` / `undo` / `save_document` / `export` を使えます。AI が「描く → 画像で確かめる → 直す」を
-繰り返して図を作り、最後に保存ファイルを人がアプリで仕上げる、という使い方を想定しています。
+`render_preview`（プレビュー画像を返す）/ `describe` / `undo` / `save_document` / `export` を使えます。
+Claude Code・Claude Desktop・Cursor・VS Code・Codex CLI・Gemini CLI への登録方法、つながったかの確かめ方、
+うまくいかないときの対処は **[docs/mcp-setup.md](docs/mcp-setup.md)** にまとめています。
+
+AI が「描く → 画像で確かめる → 直す」を繰り返して図を作り、最後に保存ファイルを人がアプリで仕上げる、という使い方を想定しています。
 
 Claude Code への登録例（パスはビルドした場所に合わせてください）:
 

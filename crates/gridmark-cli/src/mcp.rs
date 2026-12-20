@@ -55,10 +55,12 @@ pub fn serve() {
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
+        // Windows PowerShell からパイプで渡すと先頭に BOM が付くことがあるため読み飛ばす
+        let line = line.trim_start_matches('\u{feff}');
         if line.trim().is_empty() {
             continue;
         }
-        let response = match serde_json::from_str::<Value>(&line) {
+        let response = match serde_json::from_str::<Value>(line) {
             Ok(msg) => handle_message(&mut session, &msg),
             Err(e) => Some(error_response(
                 Value::Null,
