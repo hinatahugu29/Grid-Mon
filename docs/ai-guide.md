@@ -69,6 +69,16 @@ Grid-Mon は、幾何学的なグリッドのマスを塗ってロゴやマー�
 画像をそのままモザイク画のように写すなら 128〜256 を使えます（高密度ほど `text` の文字の図は粗い要約になります）。
 `describe` の結果にある「代表的なセルの一辺」で、ほかのグリッドのマスの大きさの目安が分かります。
 
+**高密度（64 を超える）で描くときの注意**
+
+- `text` の 1 文字 = 1 マスは、行の文字数が密度と同じときだけ成り立ちます。密度 128 なら 128 文字 × 128 行が必要で、
+  書くのも読むのも大変です。大きな形は `circle`・`ellipse`・`rect`・`line` で置き、`text` は `region` で
+  一部だけ（顔・文字などの細部）に使ってください。
+- `describe` や `inspect` の文字の図は最大 48×48 に縮めた要約です。高密度の図では 1 文字 = 1 マスにならないので、
+  そのまま `text` に写しても再現できません。形の確認には `render_preview`（画像）を使ってください。
+- 写真のような図は、レシピで描くより、人がアプリの「下絵」→「グリッドへ自動トレース」で画像を取り込むほうが向いています。
+  レシピはその上に描き足す（文字やマークを重ねる・色を置き換える）用途に使えます。
+
 ### 対称モード（`symmetry`）
 
 `none`、`horizontal`（左右）、`vertical`（上下）、`both`（上下左右）、`rotate180`、
@@ -209,8 +219,12 @@ grid-mon-cli apply recipe.json -o logo.json --png logo.png   # レシピから�
 grid-mon-cli apply more.json --base logo.json -o logo.json    # 既存のファイルに描き足す
 grid-mon-cli inspect logo.json                                # 要約と文字の図
 grid-mon-cli render logo.json --svg logo.svg --trim           # 書き出し
+grid-mon-cli render logo.json --png logo.png --size 2048       # PNG の一辺を指定
 grid-mon-cli guide                                            # このガイド
 ```
+
+`apply` に `--strict` を付けると、警告（読めない色・範囲外の座標など）があれば終了コード 2 で終わります。
+`apply` と `inspect` の `--text-size N` で文字の図の大きさ（4〜96、0 で表示しない）を変えられます。
 
 ### MCP サーバー
 

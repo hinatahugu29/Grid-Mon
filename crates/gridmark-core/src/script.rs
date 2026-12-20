@@ -907,6 +907,15 @@ pub fn summary_text(doc: &Document, text_size: usize) -> String {
         let parts: Vec<String> = legend.iter().map(|(c, hex)| format!("{c}={hex}")).collect();
         let _ = writeln!(s, "凡例: {}", parts.join(", "));
     }
+    let d = doc.grid.clamped_density() as usize;
+    if doc.grid.grid_type == GridType::Square && n < d {
+        // AI が文字の図を text 操作へそのまま写して「再現」しようとすると粗くなるため明記する
+        let _ = writeln!(
+            s,
+            "注: 密度 {d} を {n}×{n} に縮めた図です（1 文字 = 1 マスではありません）。\
+             text 操作へそのまま写すと細部が失われます。"
+        );
+    }
     s
 }
 
