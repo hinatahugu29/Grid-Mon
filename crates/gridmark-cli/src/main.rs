@@ -33,7 +33,7 @@ Grid-Mon CLI — レシピ（操作スクリプト）から図を作る・確認
       保存ファイルを SVG / PNG に書き出す
   grid-mon-cli inspect <doc.json> [--text-size N]
       文書の要約と文字の図を表示する
-  grid-mon-cli trace <image.png|jpg> [オプション]
+  grid-mon-cli trace <image.png|jpg|webp|bmp> [オプション]
       画像（画像生成 AI の絵など）をグリッドへトレースする。--base がなければ新しい文書から始める
   grid-mon-cli guide
       AI 向けの説明書（レシピの書き方）を表示する

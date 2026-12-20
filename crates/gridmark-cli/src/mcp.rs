@@ -9,7 +9,7 @@
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
-use gridmark_core::document::{Background, Document, Symmetry};
+use gridmark_core::document::{Background, Document, History, Symmetry};
 use gridmark_core::grids::{GridParams, GridType};
 use gridmark_core::script::{Recipe, apply_recipe};
 use serde_json::{Value, json};
@@ -32,25 +32,26 @@ save_document で Grid-Mon アプリで開ける保存ファイルに書き出�
 struct Session {
     doc: Document,
     path: Option<PathBuf>,
-    undo: Vec<Document>,
+    history: History<Document>,
 }
 
 impl Session {
-    fn push_undo(&mut self) {
-        self.undo.push(self.doc.clone());
-        if self.undo.len() > MAX_UNDO {
-            self.undo.remove(0);
+    fn new() -> Self {
+        Self {
+            doc: Document::default(),
+            path: None,
+            history: History::new(MAX_UNDO),
         }
+    }
+
+    fn push_undo(&mut self) {
+        self.history.push(self.doc.clone());
     }
 }
 
 /// サーバーを起動し、標準入力が閉じるまで処理する。
 pub fn serve() {
-    let mut session = Session {
-        doc: Document::default(),
-        path: None,
-        undo: Vec::new(),
-    };
+    let mut session = Session::new();
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -217,6 +218,11 @@ fn tool_list() -> Value {
             "inputSchema": {"type": "object", "properties": {}}
         },
         {
+            "name": "redo",
+            "description": "直前の undo をやり直す。",
+            "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
             "name": "save_document",
             "description": "作業中の文書を Grid-Mon アプリで開ける保存ファイル（JSON）に書き出す。path を省略すると前回のパスに保存する。",
             "inputSchema": {"type": "object", "properties": {
@@ -340,10 +346,7 @@ fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Valu
             let before = session.doc.clone();
             let report = apply_recipe(&mut session.doc, &recipe);
             if session.doc != before {
-                session.undo.push(before);
-                if session.undo.len() > MAX_UNDO {
-                    session.undo.remove(0);
-                }
+                session.history.push(before);
             }
             let body = format!("{}\n{}", report_text(&report), summary(&session.doc, 0));
             let mut content = vec![text(&body)];
@@ -394,10 +397,7 @@ fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Valu
                 }
             };
             if session.doc != before {
-                session.undo.push(before);
-                if session.undo.len() > MAX_UNDO {
-                    session.undo.remove(0);
-                }
+                session.history.push(before);
             }
             let mut content = vec![text(&format!(
                 "{}\n{}",
@@ -427,7 +427,7 @@ fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Valu
             let n = arg_u64(args, "text_size")?.unwrap_or(0).min(1000) as usize;
             Ok(vec![text(&summary(&session.doc, n))])
         }
-        "undo" => match session.undo.pop() {
+        "undo" => match session.history.undo(session.doc.clone()) {
             Some(prev) => {
                 session.doc = prev;
                 Ok(vec![text(&format!(
@@ -436,6 +436,16 @@ fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Valu
                 ))])
             }
             None => Err("取り消せる操作がありません".into()),
+        },
+        "redo" => match session.history.redo(session.doc.clone()) {
+            Some(next) => {
+                session.doc = next;
+                Ok(vec![text(&format!(
+                    "取り消した操作をやり直しました。\n\n{}",
+                    summary(&session.doc, 0)
+                ))])
+            }
+            None => Err("やり直せる操作がありません".into()),
         },
         "save_document" => {
             let path = match arg_str(args, "path") {
@@ -488,11 +498,7 @@ mod tests {
 
     #[test]
     fn handshake_list_and_apply() {
-        let mut s = Session {
-            doc: Document::default(),
-            path: None,
-            undo: Vec::new(),
-        };
+        let mut s = Session::new();
         let init = call(
             &mut s,
             1,
@@ -542,6 +548,24 @@ mod tests {
         assert_eq!(undone["result"]["isError"], false);
         assert!(s.doc.fills.is_empty());
 
+        let redone = call(
+            &mut s,
+            40,
+            "tools/call",
+            json!({"name": "redo", "arguments": {}}),
+        );
+        assert_eq!(redone["result"]["isError"], false);
+        assert_eq!(s.doc.fills.len(), 16);
+
+        let undone2 = call(
+            &mut s,
+            41,
+            "tools/call",
+            json!({"name": "undo", "arguments": {}}),
+        );
+        assert_eq!(undone2["result"]["isError"], false);
+        assert!(s.doc.fills.is_empty());
+
         let bad = call(
             &mut s,
             5,
@@ -568,11 +592,7 @@ mod tests {
         assert_eq!(arg_bool(&a, "bs").unwrap(), Some(false));
         assert!(arg_bool(&a, "bn").is_err());
 
-        let mut s = Session {
-            doc: Document::default(),
-            path: None,
-            undo: Vec::new(),
-        };
+        let mut s = Session::new();
         let r = call(&mut s, 1, "tools/call", json!({"name": "new_document", "arguments": {"density": "16"}}));
         assert_eq!(r["result"]["isError"], false);
         assert_eq!(s.doc.grid.density, 16);
@@ -594,11 +614,7 @@ mod tests {
         let mut png = Vec::new();
         img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
-        let mut s = Session {
-            doc: Document::default(),
-            path: None,
-            undo: Vec::new(),
-        };
+        let mut s = Session::new();
         let res = call(
             &mut s,
             1,

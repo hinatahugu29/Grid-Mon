@@ -1,8 +1,11 @@
 //! SVG / PNG 共通の書き出し設定（同色結合・余白トリム・パディング・セル間の隙間）。
 
+use i_overlay::core::fill_rule::FillRule;
+use i_overlay::float::simplify::SimplifyShape;
+
 use crate::CANVAS_SIZE;
 use crate::document::Document;
-use crate::geometry::{BoundingBox, Point, polygon_centroid};
+use crate::geometry::{BoundingBox, Point, polygon_centroid, polygon_signed_area};
 use crate::grids::Cell;
 
 /// セル間の隙間の上限（セルを重心へ向けて縮める割合）。
@@ -97,6 +100,25 @@ pub fn cell_shape(points: &[Point], gap: f64) -> Vec<Point> {
         .iter()
         .map(|p| [c[0] + (p[0] - c[0]) * k, c[1] + (p[1] - c[1]) * k])
         .collect()
+}
+
+/// 任意のポリゴン群を `i_overlay` でユニオン結合し、輪郭の集合（形状 -> 輪郭 -> 頂点列）を返す。
+pub fn union_polygons(polys: Vec<Vec<Point>>) -> Vec<Vec<Vec<Point>>> {
+    let mut contours: Vec<Vec<Point>> = Vec::with_capacity(polys.len());
+    for mut pts in polys {
+        if pts.len() < 3 {
+            continue;
+        }
+        // FillRule::NonZero で確実に和集合になるよう、巻き順を統一（正の符号付き面積）
+        if polygon_signed_area(&pts) < 0.0 {
+            pts.reverse();
+        }
+        contours.push(pts);
+    }
+    if contours.is_empty() {
+        return Vec::new();
+    }
+    contours.simplify_shape(FillRule::NonZero)
 }
 
 /// 書き出し用のパス命令。

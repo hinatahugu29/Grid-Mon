@@ -5,15 +5,13 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use i_overlay::core::fill_rule::FillRule;
-use i_overlay::float::simplify::SimplifyShape;
-
 use crate::CANVAS_SIZE;
 use crate::document::{Background, Document};
 use crate::export_common::{
     ExportOptions, PathCmd, cell_shape, contour_path, export_view_box, typical_cell_size,
+    union_polygons,
 };
-use crate::geometry::{Point, polygon_signed_area};
+use crate::geometry::Point;
 use crate::grids::{Cell, generate_cells};
 
 /// SVG 書き出しオプション（PNG と共通の [`ExportOptions`]）。
@@ -30,25 +28,6 @@ fn format_coord(v: f64) -> String {
 /// 同色セル群を `i_overlay` でユニオン結合し、輪郭の集合（形状 -> 輪郭 -> 頂点列）を返す。
 pub fn union_cell_polygons(cells: &[&Cell]) -> Vec<Vec<Vec<Point>>> {
     union_polygons(cells.iter().map(|c| c.points.clone()).collect())
-}
-
-/// 任意のポリゴン群をユニオン結合する。
-fn union_polygons(polys: Vec<Vec<Point>>) -> Vec<Vec<Vec<Point>>> {
-    let mut contours: Vec<Vec<Point>> = Vec::with_capacity(polys.len());
-    for mut pts in polys {
-        if pts.len() < 3 {
-            continue;
-        }
-        // FillRule::NonZero で確実に和集合になるよう、巻き順を統一（正の符号付き面積）
-        if polygon_signed_area(&pts) < 0.0 {
-            pts.reverse();
-        }
-        contours.push(pts);
-    }
-    if contours.is_empty() {
-        return Vec::new();
-    }
-    contours.simplify_shape(FillRule::NonZero)
 }
 
 /// パス命令列を SVG の `d` 属性文字列へ追記する。

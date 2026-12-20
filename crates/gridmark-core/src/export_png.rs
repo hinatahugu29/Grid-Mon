@@ -1,5 +1,6 @@
 //! tiny-skia による直接ラスタライズ PNG 書き出しと、favicon 用 ICO / 複数サイズ PNG の生成。
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -8,7 +9,7 @@ use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
 use crate::document::{Background, Document};
 use crate::export_common::{
     ExportOptions, MAX_CORNER, PathCmd, cell_shape, contour_path, export_view_box,
-    typical_cell_size,
+    typical_cell_size, union_polygons,
 };
 use crate::geometry::parse_hex_color;
 use crate::grids::{Cell, generate_cells};
@@ -76,39 +77,83 @@ fn render_pixmap_with_options(
     }
 
     let fills = doc.visible_fills();
-    for cell in cells {
-        let Some(hex) = fills.get(&cell.id) else {
-            continue;
-        };
-        let Some([r, g, b, a]) = parse_hex_color(hex) else {
-            continue;
-        };
-        if cell.points.len() < 3 {
-            continue;
-        }
-        let pts = cell_shape(&cell.points, options.gap);
-
-        let mut pb = PathBuilder::new();
-        for cmd in contour_path(&pts, radius) {
-            match cmd {
-                PathCmd::MoveTo(p) => pb.move_to(p[0] as f32, p[1] as f32),
-                PathCmd::LineTo(p) => pb.line_to(p[0] as f32, p[1] as f32),
-                PathCmd::QuadTo(c, p) => {
-                    pb.quad_to(c[0] as f32, c[1] as f32, p[0] as f32, p[1] as f32)
-                }
-                PathCmd::Close => pb.close(),
+    if options.merge_same_color {
+        let mut grouped: BTreeMap<&str, Vec<&Cell>> = BTreeMap::new();
+        for cell in cells {
+            if let Some(hex) = fills.get(&cell.id) {
+                grouped.entry(hex.as_str()).or_default().push(cell);
             }
         }
+        for (hex, group_cells) in grouped {
+            let Some([r, g, b, a]) = parse_hex_color(hex) else {
+                continue;
+            };
+            let polys = group_cells
+                .iter()
+                .map(|c| cell_shape(&c.points, options.gap))
+                .collect();
+            let shapes = union_polygons(polys);
+            if shapes.is_empty() {
+                continue;
+            }
+            let mut pb = PathBuilder::new();
+            for shape in &shapes {
+                for contour in shape {
+                    for cmd in contour_path(contour, radius) {
+                        match cmd {
+                            PathCmd::MoveTo(p) => pb.move_to(p[0] as f32, p[1] as f32),
+                            PathCmd::LineTo(p) => pb.line_to(p[0] as f32, p[1] as f32),
+                            PathCmd::QuadTo(c, p) => {
+                                pb.quad_to(c[0] as f32, c[1] as f32, p[0] as f32, p[1] as f32)
+                            }
+                            PathCmd::Close => pb.close(),
+                        }
+                    }
+                }
+            }
+            let Some(path) = pb.finish() else {
+                continue;
+            };
+            let mut paint = Paint::default();
+            paint.set_color_rgba8(r, g, b, a);
+            paint.anti_alias = true;
+            pixmap.fill_path(&path, &paint, FillRule::EvenOdd, transform, None);
+        }
+    } else {
+        for cell in cells {
+            let Some(hex) = fills.get(&cell.id) else {
+                continue;
+            };
+            let Some([r, g, b, a]) = parse_hex_color(hex) else {
+                continue;
+            };
+            if cell.points.len() < 3 {
+                continue;
+            }
+            let pts = cell_shape(&cell.points, options.gap);
 
-        let Some(path) = pb.finish() else {
-            continue;
-        };
+            let mut pb = PathBuilder::new();
+            for cmd in contour_path(&pts, radius) {
+                match cmd {
+                    PathCmd::MoveTo(p) => pb.move_to(p[0] as f32, p[1] as f32),
+                    PathCmd::LineTo(p) => pb.line_to(p[0] as f32, p[1] as f32),
+                    PathCmd::QuadTo(c, p) => {
+                        pb.quad_to(c[0] as f32, c[1] as f32, p[0] as f32, p[1] as f32)
+                    }
+                    PathCmd::Close => pb.close(),
+                }
+            }
 
-        let mut paint = Paint::default();
-        paint.set_color_rgba8(r, g, b, a);
-        paint.anti_alias = true;
+            let Some(path) = pb.finish() else {
+                continue;
+            };
 
-        pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
+            let mut paint = Paint::default();
+            paint.set_color_rgba8(r, g, b, a);
+            paint.anti_alias = true;
+
+            pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
+        }
     }
 
     Ok(pixmap)

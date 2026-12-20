@@ -55,11 +55,8 @@ impl AppSettings {
         let Some(path) = Self::path() else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
         if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(path, json);
+            let _ = gridmark_core::document::write_atomic(&path, json.as_bytes());
         }
     }
 

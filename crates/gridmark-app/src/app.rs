@@ -700,7 +700,7 @@ impl GridMarkApp {
 
     fn load_underlay(&mut self, ctx: &egui::Context) {
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("画像", &["png", "jpg", "jpeg"])
+            .add_filter("画像", &["png", "jpg", "jpeg", "webp", "bmp"])
             .pick_file()
         else {
             return;
@@ -837,8 +837,13 @@ impl GridMarkApp {
 
     /// ウィンドウへドラッグ＆ドロップされたファイル（JSON・レシピ・画像）を処理する。
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
-        let (dropped, hovering) =
-            ctx.input(|i| (i.raw.dropped_files.clone(), !i.raw.hovered_files.is_empty()));
+        let (dropped, hovering, shift) = ctx.input(|i| {
+            (
+                i.raw.dropped_files.clone(),
+                !i.raw.hovered_files.is_empty(),
+                i.modifiers.shift,
+            )
+        });
 
         if hovering {
             let painter = ctx.layer_painter(egui::LayerId::new(
@@ -847,12 +852,29 @@ impl GridMarkApp {
             ));
             let rect = ctx.content_rect();
             painter.rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
+            let replace_mode = if shift {
+                !self.recipe_window.replace
+            } else {
+                self.recipe_window.replace
+            };
+            let recipe_hint = if replace_mode {
+                "レシピは白紙から適用（Shift で描き足し）"
+            } else {
+                "レシピは今の図に描き足し（Shift で白紙から適用）"
+            };
             painter.text(
-                rect.center(),
+                rect.center() - egui::vec2(0.0, 14.0),
                 egui::Align2::CENTER_CENTER,
                 "ここにドロップして開く（JSON / AIレシピ / 下絵画像）",
                 egui::FontId::proportional(20.0),
                 egui::Color32::WHITE,
+            );
+            painter.text(
+                rect.center() + egui::vec2(0.0, 16.0),
+                egui::Align2::CENTER_CENTER,
+                recipe_hint,
+                egui::FontId::proportional(13.0),
+                egui::Color32::from_gray(215),
             );
         }
 
@@ -877,10 +899,20 @@ impl GridMarkApp {
                             .ok()
                             .is_some_and(|v| v.is_array() || v.get("ops").is_some());
                         if is_recipe {
-                            match self.apply_recipe_text(&text, true) {
+                            let replace = if shift {
+                                !self.recipe_window.replace
+                            } else {
+                                self.recipe_window.replace
+                            };
+                            match self.apply_recipe_text(&text, replace) {
                                 Ok(_) => {
+                                    let mode = if replace {
+                                        "白紙から適用"
+                                    } else {
+                                        "今の図に描き足し"
+                                    };
                                     self.status_message = Some(format!(
-                                        "ドロップされたレシピを適用しました: {}",
+                                        "ドロップされたレシピを{mode}しました: {}",
                                         path.file_name()
                                             .and_then(|s| s.to_str())
                                             .unwrap_or("recipe.json")

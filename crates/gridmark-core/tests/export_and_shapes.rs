@@ -197,3 +197,45 @@ fn shape_tools_select_expected_cells() {
     );
     assert_eq!(ids(sym), vec!["s-0-0", "s-0-7"]);
 }
+
+#[test]
+fn png_merged_corner_rounds_outer_contour_not_individual_cells() {
+    let mut doc = Document {
+        grid: GridParams {
+            grid_type: GridType::Square,
+            density: 4,
+        },
+        background: gridmark_core::document::Background::Transparent,
+        ..Document::default()
+    };
+    // 中央 2x2 を同色で塗る（(1,1),(1,2),(2,1),(2,2) -> キャンバス中心 (500,500) が 4 セルの交点）
+    for r in 1..=2 {
+        for c in 1..=2 {
+            doc.fills.insert(format!("s-{r}-{c}"), "#ff0000".into());
+        }
+    }
+    let cells = generate_cells(&doc.grid);
+
+    // 結合 ON + 角丸 0.4: 4 セルが 1 つの正方形になり、中央 (500,500) は完全に不透明の赤
+    let merged_opts = ExportOptions {
+        merge_same_color: true,
+        corner: 0.4,
+        ..ExportOptions::default()
+    };
+    let (side, merged) =
+        gridmark_core::export_png::render_rgba_premultiplied_with_options(&doc, &cells, 128, &merged_opts)
+            .unwrap();
+    let mid = ((side / 2) * side + (side / 2)) as usize * 4;
+    assert_eq!(merged[mid + 3], 255, "結合時は隣接セルの交点に穴が空かない");
+
+    // 結合 OFF + 角丸 0.4: セルごとに角が丸まるため中央 (500,500) は透明のまま
+    let split_opts = ExportOptions {
+        merge_same_color: false,
+        corner: 0.4,
+        ..ExportOptions::default()
+    };
+    let (_, split) =
+        gridmark_core::export_png::render_rgba_premultiplied_with_options(&doc, &cells, 128, &split_opts)
+            .unwrap();
+    assert_eq!(split[mid + 3], 0, "非結合時はセル単位で角が丸まる");
+}

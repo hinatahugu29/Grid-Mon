@@ -505,18 +505,13 @@ impl Document {
         Ok(doc)
     }
 
-    /// 指定パスへ JSON 保存する。
+    /// 指定パスへ JSON をアトミックに保存する（一時ファイルへ書き出してからリネーム置換）。
     pub fn save_to_file(&self, path: &Path) -> Result<(), String> {
         let json = self
             .to_json_pretty()
             .map_err(|e| format!("JSON シリアライズに失敗しました: {e}"))?;
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("ディレクトリの作成に失敗しました: {e}"))?;
-        }
-        fs::write(path, json).map_err(|e| format!("ファイルの書き込みに失敗しました: {e}"))
+        write_atomic(path, json.as_bytes())
+            .map_err(|e| format!("ファイルの書き込みに失敗しました: {e}"))
     }
 
     /// 指定パスから JSON を読み込む。
@@ -525,6 +520,43 @@ impl Document {
             .map_err(|e| format!("ファイルの読み込みに失敗しました: {e}"))?;
         Self::from_json_str(&text).map_err(|e| format!("JSON の解析に失敗しました: {e}"))
     }
+}
+
+/// 同一ディレクトリの一時ファイルへ書き込んでからリネーム置換する安全な書き込み。
+/// ライブリロード監視中（CLI / MCP からの保存時）に書き込み途中のファイルを読まないようにする。
+pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("gridmon");
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let tmp_path = path.with_file_name(format!(".{file_name}.{pid}.{seq}.tmp"));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = fs::File::create(&tmp_path)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// 履歴に積む状態のおおよそのメモリ量（バイト）。履歴のメモリ上限の判定に使う。
