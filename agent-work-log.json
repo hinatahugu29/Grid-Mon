@@ -881,5 +881,47 @@
     "uploaded_images": [],
     "notes": "角丸=0%・隙間=0%・個別指定なしのときは生メッシュ描画を維持するため、デフォルト ON にしても普段の描画速度への影響はない。",
     "artifacts": []
+  },
+  {
+    "timestamp": "2026-12-20T18:10:30+09:00",
+    "user_request_summary": "v1.4.0（作図ガイド・プレビュー改善）完了後のドキュメント周りの整合性確認依頼。",
+    "task_summary": "README.md、docs/ai-guide.md、docs/ai-chat-prompt.md、docs/mcp-setup.md を v1.4.0 の最新仕様と照合し、大きな齟齬はないものの、docs/ai-guide.md と docs/ai-chat-prompt.md に作図ガイド（circle/rect/line/polygon）の具体的な JSON 記述例を数行追記すると AI からの生成精度がさらに上がる点を報告した。",
+    "ai_interpretation": "つまり、v1.4.0 で追加した作図ガイドやメインキャンバス常時反映などの仕様がドキュメント全体に矛盾なく反映されているか、さらに手当てすべき箇所がないかを確認してほしいということですね。",
+    "status": "completed",
+    "duration_minutes": 1,
+    "files_changed": [
+      "agent-work-log.json"
+    ],
+    "executed_actions": [
+      "README.md、docs/ai-guide.md、docs/ai-chat-prompt.md、docs/mcp-setup.md の v1.4.0 記載状況を検索・照合",
+      "整合性確認結果と、AI 向けガイドへの作図ガイド JSON 例追記の提案を整理",
+      "agent-work-log.json に記録"
+    ],
+    "uploaded_images": [],
+    "notes": "docs/mcp-setup.md および README.md のバージョン・主要仕様は最新と一致していることを確認。",
+    "artifacts": []
+  },
+  {
+    "timestamp": "2026-12-20T18:12:00+09:00",
+    "user_request_summary": "提案したドキュメント仕上げ 2 点（AI 向けガイドへの作図ガイド JSON 例追記、README.md のプレビュー・操作説明の補足）の反映依頼。",
+    "task_summary": "docs/ai-guide.md と docs/ai-chat-prompt.md に作図ガイド（circle/rect/line/polygon）の具体的な JSON 記述例を追記し、README.md にメインキャンバス常時反映・クリック拡大プレビュー・add_guide/guides_only の説明を補足した上で、scripts/package.ps1 による再ビルド・配布 zip 更新・コミット・Push を完了した。",
+    "ai_interpretation": "つまり、AI が作図ガイドのレシピを一発で正しく出力できるようにドキュメントとバイナリ内埋め込みガイドを最新化し、README の記述も最新の UX に完全に揃えてリモートへ反映してほしいということですね。",
+    "status": "completed",
+    "duration_minutes": 2,
+    "files_changed": [
+      "docs/ai-guide.md",
+      "docs/ai-chat-prompt.md",
+      "README.md",
+      "agent-work-log.json"
+    ],
+    "executed_actions": [
+      "docs/ai-guide.md と docs/ai-chat-prompt.md に作図ガイド（circle/rect/line/polygon）の JSON 記述例を追記",
+      "README.md のリアルタイムプレビュー説明と主な操作一覧を最新仕様へ更新",
+      "scripts/package.ps1 で埋め込みガイドを含むリリース再ビルドと配布 zip を更新",
+      "agent-work-log.json を更新し、コミットおよび git push origin main を実行"
+    ],
+    "uploaded_images": [],
+    "notes": "docs/ai-guide.md と docs/ai-chat-prompt.md はそれぞれ grid-mon-cli と grid-mon に include_str! で埋め込まれているため、再ビルドでアプリ・MCP の両方に即時反映された。",
+    "artifacts": []
   }
 ]

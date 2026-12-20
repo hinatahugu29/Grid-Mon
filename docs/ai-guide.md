@@ -125,6 +125,12 @@ Grid-Mon は、幾何学的なグリッドのマスを塗ってロゴやマー�
 | `clear_guides` | — | 作図ガイドをすべて削除する |
 | `guides_only` | `value`（true / false） | true でベースグリッドを使わず作図ガイドだけで分割する（Logo Grid モード） |
 
+作図ガイド（トップレベルの `"guides": [...]` または `ops` の `"op": "add_guide"`）の書き方例（座標は 0〜1）:
+- 円: `{"kind": "circle", "center": [0.4, 0.5], "radius": 0.28}`
+- 長方形: `{"kind": "rect", "from": [0.2, 0.2], "to": [0.8, 0.8]}`
+- 線分／直線: `{"kind": "line", "from": [0, 0.5], "to": [1, 0.5], "infinite": true}`
+- 正多角形: `{"kind": "polygon", "center": [0.5, 0.5], "radius": 0.35, "sides": 6, "angle_deg": 0}`
+
 ## 4. 文字で描く（`text`）
 
 ```json

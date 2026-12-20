@@ -127,6 +127,8 @@ Grid-Mon は、四角・六角形・放射などのグリッドのマスを塗�
 | `clear_guides` | — | 作図ガイドをすべて削除する |
 | `guides_only` | `value`（true / false） | true でガイドのみで分割する（Logo Grid モード） |
 
+作図ガイド（`"guides": [...]` / `"op": "add_guide"`）の例: `{"kind": "circle", "center": [0.4, 0.5], "radius": 0.28}` / `{"kind": "rect", "from": [0.2, 0.2], "to": [0.8, 0.8]}` / `{"kind": "line", "from": [0, 0.5], "to": [1, 0.5], "infinite": true}` / `{"kind": "polygon", "center": [0.5, 0.5], "radius": 0.35, "sides": 6, "angle_deg": 0}`
+
 `region` は `[x0, y0, x1, y1]`（0〜1 の割合）です。
 
 ### 文字で描く（`text`）
