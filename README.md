@@ -19,6 +19,7 @@ AI（チャット AI・MCP 対応の AI・画像生成 AI）と組み合わせ�
 | `grid-mon.exe` | アプリ本体（ダブルクリックで起動） |
 | `grid-mon-cli.exe` | コマンドラインツール・MCP サーバー（AI と組み合わせるとき） |
 | `README.md`、`docs\` | この説明と、AI 向け・MCP 接続の手順書 |
+| `LICENSE` | ライセンス（MIT） |
 | `examples\recipes\` | レシピの作例 |
 
 設定と自動保存は `%APPDATA%\Grid-Mon\` に保存されます。削除するときは展開したフォルダーとこのフォルダーを消すだけです。
@@ -264,7 +265,7 @@ Claude Desktop の設定ファイル（`claude_desktop_config.json`）の例:
 
 ## ライセンス
 
-MIT ライセンス（`Cargo.toml` の宣言による）。
+MIT ライセンスです。全文は [LICENSE](LICENSE) を見てください（Copyright (c) 2026 hinatahugu29）。
 
 ## クレジット・主な依存ライブラリ
 

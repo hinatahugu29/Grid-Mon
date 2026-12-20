@@ -3,7 +3,7 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\package.ps1 [-SkipTests]
 #
 # Output: dist\Grid-Mon-<version>-windows-x64\ and dist\Grid-Mon-<version>-windows-x64.zip
-# Contents: grid-mon.exe, grid-mon-cli.exe, README.md, docs\*.md, examples\recipes\*.json
+# Contents: grid-mon.exe, grid-mon-cli.exe, README.md, LICENSE, docs\*.md, examples\recipes\*.json
 # (Messages are ASCII so the script also runs on Windows PowerShell 5.1 without a BOM.)
 param([switch]$SkipTests)
 
@@ -29,7 +29,7 @@ Invoke-Step "cargo build --release" { cargo build --release --quiet }
 Write-Host "==> collect files into $out"
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory -Force (Join-Path $out "docs"), (Join-Path $out "examples\recipes") | Out-Null
-Copy-Item target\release\grid-mon.exe, target\release\grid-mon-cli.exe, README.md $out
+Copy-Item target\release\grid-mon.exe, target\release\grid-mon-cli.exe, README.md, LICENSE $out
 Copy-Item docs\*.md (Join-Path $out "docs")
 Copy-Item examples\recipes\*.json (Join-Path $out "examples\recipes")
 
