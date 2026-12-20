@@ -20,6 +20,7 @@ AI（チャット AI・MCP 対応の AI・画像生成 AI）と組み合わせ�
 | `grid-mon-cli.exe` | コマンドラインツール・MCP サーバー（AI と組み合わせるとき） |
 | `README.md`、`docs\` | この説明と、AI 向け・MCP 接続の手順書 |
 | `LICENSE` | ライセンス（MIT） |
+| `THIRD-PARTY-LICENSES.txt` | 組み込んでいる外部ライブラリのライセンス一覧 |
 | `examples\recipes\` | レシピの作例 |
 
 設定と自動保存は `%APPDATA%\Grid-Mon\` に保存されます。削除するときは展開したフォルダーとこのフォルダーを消すだけです。
@@ -266,6 +267,15 @@ Claude Desktop の設定ファイル（`claude_desktop_config.json`）の例:
 ## ライセンス
 
 MIT ライセンスです。全文は [LICENSE](LICENSE) を見てください（Copyright (c) 2026 hinatahugu29）。
+
+exe に組み込んでいる外部ライブラリ（約 200 個。MIT・Apache-2.0・BSD・ISC・Zlib・Unicode、同梱フォントの OFL・Ubuntu Font License）の
+著作権表示とライセンス文は [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt) にまとめています。配布するときはこのファイルも同梱してください
+（`scripts\package.ps1` は自動で同梱します）。依存ライブラリを変えたら、次のコマンドで作り直します。
+
+```powershell
+cargo install --locked cargo-about --features cli   # 初回だけ
+cargo about generate --fail about.hbs -o THIRD-PARTY-LICENSES.txt
+```
 
 ## クレジット・主な依存ライブラリ
 
