@@ -154,7 +154,12 @@ fn reads_recipe_from_ai_reply() {
 fn guide_examples_parse() {
     use gridmark_core::script::Op;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
-    for name in ["ai-guide.md", "ai-chat-prompt.md", "../README.md"] {
+    for name in [
+        "ai-guide.md",
+        "ai-chat-prompt.md",
+        "../README.md",
+        "../README.en.md",
+    ] {
         let text = std::fs::read_to_string(root.join(name))
             .unwrap()
             .replace("\r\n", "\n");
