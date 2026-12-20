@@ -8,6 +8,7 @@ pub const APP_TITLE: &str = "Grid-Mon";
 pub const MENU_FILE: &str = "ファイル";
 pub const MENU_NEW: &str = "新規作成 (Ctrl+N)";
 pub const MENU_LOAD_SAMPLE: &str = "サンプルを読み込む";
+pub const MENU_APPLY_RECIPE: &str = "AI のレシピを適用...";
 pub const MENU_OPEN: &str = "開く... (Ctrl+O)";
 pub const MENU_SAVE: &str = "保存 (Ctrl+S)";
 pub const MENU_SAVE_AS: &str = "名前を付けて保存... (Ctrl+Shift+S)";

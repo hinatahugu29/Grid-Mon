@@ -380,5 +380,31 @@
       "MCP を標準入出力で initialize → tools/list → apply_recipe → render_preview まで確認"
     ],
     "notes": "アプリとの自動再読み込み連携、アプリ内の文章指示（Claude API）は README の『今後の構想』に記録のみ。MCP は実際の Claude Desktop / Claude Code への登録までは未確認。"
+  },
+  {
+    "timestamp": "2026-12-20T19:30:00+09:00",
+    "user_request_summary": "MCP を使えない AI でもデータを出せるよう、アプリでレシピを読み込む機能（a）とチャット用の説明書（b）を作ってほしいという依頼。",
+    "task_summary": "アプリに『AI のレシピを適用』ウィンドウ（貼り付け・ファイル読込・説明書コピー・今の図の説明コピー・白紙／描き足し）を追加し、チャット AI 用の説明書 docs/ai-chat-prompt.md を作成。",
+    "status": "completed",
+    "files_changed": [
+      "crates/gridmark-core/src/script.rs",
+      "crates/gridmark-core/tests/script.rs",
+      "crates/gridmark-cli/src/common.rs",
+      "crates/gridmark-cli/src/main.rs",
+      "crates/gridmark-app/src/recipe_window.rs",
+      "crates/gridmark-app/src/app.rs",
+      "crates/gridmark-app/src/main.rs",
+      "crates/gridmark-app/src/i18n.rs",
+      "docs/ai-chat-prompt.md",
+      "README.md",
+      "agent-work-log.json"
+    ],
+    "executed_actions": [
+      "Recipe::from_ai_text で、説明文やコードブロックが混ざった AI の返答から JSON を取り出せるようにした（CLI も同じ処理に変更）",
+      "要約・文字の図の生成を CLI から core に移し、アプリの『今の図の説明をコピー』と共通化",
+      "説明書 2 つの JSON の例がすべて読めて警告なく塗れることをテストで確認",
+      "テスト 2 件追加"
+    ],
+    "notes": "レシピ画面の目視確認は未実施（起動のみ確認）。説明書は include_str! でアプリに埋め込んでいる。"
   }
 ]

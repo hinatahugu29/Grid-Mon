@@ -49,6 +49,53 @@ impl Recipe {
         Self::from_value(value)
     }
 
+    /// AI の返答などからレシピを読む。
+    ///
+    /// 説明文やコードブロック（```json … ```）に囲まれていても、中の JSON を取り出して読む。
+    /// 候補は「コードブロックの中身 → 全文 → 最初の `{`/`[` から最後の `}`/`]` まで」の順に試す。
+    pub fn from_ai_text(text: &str) -> Result<Self, String> {
+        let text = text.trim_start_matches('\u{feff}');
+        let mut candidates: Vec<&str> = Vec::new();
+        let mut rest = text;
+        while let Some(start) = rest.find("```") {
+            let after = &rest[start + 3..];
+            // 言語名（json など）の行を飛ばす
+            let body_start = after.find('\n').map_or(after.len(), |i| i + 1);
+            let body = &after[body_start..];
+            let Some(end) = body.find("```") else {
+                candidates.push(body);
+                break;
+            };
+            candidates.push(&body[..end]);
+            rest = &body[end + 3..];
+        }
+        candidates.push(text);
+        let open = text.find(['{', '[']);
+        let close = text.rfind(['}', ']']);
+        if let (Some(a), Some(b)) = (open, close)
+            && a < b
+        {
+            candidates.push(&text[a..=b]);
+        }
+
+        let mut first_error: Option<String> = None;
+        for c in candidates {
+            let c = c.trim();
+            if c.is_empty() {
+                continue;
+            }
+            match Self::from_json_str(c) {
+                Ok(r) => return Ok(r),
+                Err(e) => {
+                    if first_error.is_none() && c.starts_with(['{', '[']) {
+                        first_error = Some(e);
+                    }
+                }
+            }
+        }
+        Err(first_error.unwrap_or_else(|| "レシピの JSON が見つかりません".to_string()))
+    }
+
     /// JSON 値からレシピを読む。`ops` の配列だけでもよい。
     pub fn from_value(value: serde_json::Value) -> Result<Self, String> {
         let value = if value.is_array() {
@@ -828,4 +875,51 @@ fn serde_plain<T: Serialize>(v: &T) -> String {
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_default()
+}
+
+/// 文字の図の既定の大きさ。四角系は 1 文字 = 1 マス、その他は密度の 2 倍（最大 48）。
+pub fn default_text_size(doc: &Document) -> usize {
+    let d = doc.grid.clamped_density() as usize;
+    match doc.grid.grid_type {
+        GridType::Square | GridType::CircleInSquare => d,
+        _ => (d * 2).min(48),
+    }
+}
+
+/// 文書の要約と、文字の図（`text_size` が 0 なら既定の大きさ）を返す。
+pub fn summary_text(doc: &Document, text_size: usize) -> String {
+    use std::fmt::Write;
+    let ctx = GridContext::new(&doc.grid);
+    let mut s = describe_document(doc, &ctx);
+    let n = if text_size == 0 {
+        default_text_size(doc)
+    } else {
+        text_size.clamp(4, 96)
+    };
+    let (rows, legend) = render_text(doc, &ctx, n, n);
+    let _ = writeln!(s, "\n文字の図（{n}×{n}、`.` は未塗り）:");
+    for r in rows {
+        let _ = writeln!(s, "  {r}");
+    }
+    if !legend.is_empty() {
+        let parts: Vec<String> = legend.iter().map(|(c, hex)| format!("{c}={hex}")).collect();
+        let _ = writeln!(s, "凡例: {}", parts.join(", "));
+    }
+    s
+}
+
+/// 適用結果の報告を文章にする。
+pub fn report_text(report: &ApplyReport) -> String {
+    use std::fmt::Write;
+    let mut s = format!(
+        "{} 件の操作を実行し、延べ {} セルが変わりました。\n",
+        report.ops_applied, report.cells_changed
+    );
+    if !report.warnings.is_empty() {
+        s.push_str("警告:\n");
+        for w in &report.warnings {
+            let _ = writeln!(s, "  - {w}");
+        }
+    }
+    s
 }

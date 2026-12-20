@@ -127,3 +127,52 @@ fn color_normalization() {
     assert_eq!(normalize_color("red"), None);
     assert_eq!(normalize_color("#12345"), None);
 }
+
+#[test]
+fn reads_recipe_from_ai_reply() {
+    let reply = "はい、作りました。\n\n```json\n{\"color\": \"#ff0000\", \"ops\": [{\"op\": \"clear\"}]}\n```\n\nいかがでしょう。";
+    let r = Recipe::from_ai_text(reply).unwrap();
+    assert_eq!(r.color.as_deref(), Some("#ff0000"));
+    assert_eq!(r.ops.len(), 1);
+
+    // コードブロックなしで前後に文章がある場合
+    let r = Recipe::from_ai_text("こちらです: [{\"op\": \"clear\"}] 以上").unwrap();
+    assert_eq!(r.ops.len(), 1);
+
+    // 素の JSON
+    assert!(Recipe::from_ai_text("{\"ops\": []}").is_ok());
+
+    // 書式の誤りは原因が分かるエラーにする
+    let err = Recipe::from_ai_text("```json\n{\"ops\": [{\"op\": \"nope\"}]}\n```").unwrap_err();
+    assert!(err.contains("nope"), "{err}");
+    assert!(Recipe::from_ai_text("JSON はありません").is_err());
+}
+
+/// 説明書の JSON の例がすべて正しく読めること（説明書と実装のずれを防ぐ）。
+#[test]
+fn guide_examples_parse() {
+    use gridmark_core::script::Op;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+    for name in ["ai-guide.md", "ai-chat-prompt.md"] {
+        let text = std::fs::read_to_string(root.join(name))
+            .unwrap()
+            .replace("\r\n", "\n");
+        let mut count = 0;
+        for block in text.split("```json\n").skip(1) {
+            let json = block.split("```").next().unwrap();
+            let value: serde_json::Value =
+                serde_json::from_str(json).unwrap_or_else(|e| panic!("{name}: {e}\n{json}"));
+            if value.get("op").is_some() {
+                serde_json::from_value::<Op>(value).unwrap_or_else(|e| panic!("{name}: {e}"));
+            } else {
+                let r = Recipe::from_value(value).unwrap_or_else(|e| panic!("{name}: {e}"));
+                let mut doc = Document::default();
+                let report = apply_recipe(&mut doc, &r);
+                assert!(report.warnings.is_empty(), "{name}: {:?}", report.warnings);
+                assert!(!doc.fills.is_empty(), "{name}: 何も塗られない例\n{json}");
+            }
+            count += 1;
+        }
+        assert!(count >= 4, "{name}: {count}");
+    }
+}

@@ -26,11 +26,13 @@ use gridmark_core::selection::{
     transform_selection, typical_cell_size,
 };
 use gridmark_core::color::{ColorVariation, apply_variation};
+use gridmark_core::script::{Recipe, apply_recipe, report_text, summary_text};
 
 use crate::autosave;
 use crate::canvas::{CanvasState, CanvasView, PaintTool, SelectDrag, UnderlayView, show_canvas};
 use crate::i18n;
 use crate::panel::{PALETTE_PRESETS, PanelState, show_panel};
+use crate::recipe_window::{CHAT_PROMPT, RecipeAction, RecipeWindow, show_recipe_window};
 use crate::settings::AppSettings;
 use crate::underlay::Underlay;
 use crate::variations::show_variations_window;
@@ -113,6 +115,7 @@ pub struct GridMarkApp {
     settings: AppSettings,
     underlay: Option<Underlay>,
     show_variations: bool,
+    recipe_window: RecipeWindow,
 
     // ファイル・未保存・自動保存管理
     current_path: Option<PathBuf>,
@@ -170,6 +173,7 @@ impl GridMarkApp {
             settings: AppSettings::load(),
             underlay: None,
             show_variations: false,
+            recipe_window: RecipeWindow::default(),
             current_path: None,
             dirty: false,
             autosave_pending: false,
@@ -277,6 +281,77 @@ impl GridMarkApp {
             self.history.push(prev);
             self.mark_dirty();
             self.status_message = Some("現在のグリッドの塗りを消去しました".to_string());
+        }
+    }
+
+    /// AI の返答などからレシピを読み、文書に適用する。成功時は結果の説明を返す。
+    ///
+    /// `replace` なら白紙の文書から作る。どちらの場合も 1 回の「元に戻す」で取り消せる。
+    fn apply_recipe_text(&mut self, text: &str, replace: bool) -> Result<String, String> {
+        let recipe = Recipe::from_ai_text(text)?;
+        let prev = self.doc.clone();
+        let mut doc = if replace {
+            Document::default()
+        } else {
+            prev.clone()
+        };
+        let report = apply_recipe(&mut doc, &recipe);
+        let mut message = report_text(&report);
+        if doc == prev {
+            message.push_str("図は変わりませんでした。");
+            return Ok(message);
+        }
+        self.history.push(prev);
+        self.doc = doc;
+        self.cache.ensure_up_to_date(&self.doc.grid);
+        self.density_session = None;
+        self.selection.clear();
+        self.select_drag = None;
+        self.mark_dirty();
+        self.status_message = Some("レシピを適用しました（元に戻すで取り消せます）".to_string());
+        Ok(message)
+    }
+
+    fn handle_recipe_action(&mut self, action: RecipeAction, ctx: &egui::Context) {
+        match action {
+            RecipeAction::Apply => {
+                let text = self.recipe_window.text.clone();
+                let replace = self.recipe_window.replace;
+                self.recipe_window.result = Some(match self.apply_recipe_text(&text, replace) {
+                    Ok(msg) => (true, msg),
+                    Err(e) => (false, e),
+                });
+            }
+            RecipeAction::LoadFile => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("レシピ", &["json", "txt", "md"])
+                    .pick_file()
+                {
+                    match std::fs::read_to_string(&path) {
+                        Ok(text) => {
+                            self.recipe_window.text = text;
+                            self.recipe_window.result = None;
+                        }
+                        Err(e) => {
+                            self.recipe_window.result =
+                                Some((false, format!("{} を読めません: {e}", path.display())));
+                        }
+                    }
+                }
+            }
+            RecipeAction::CopyPrompt => {
+                ctx.copy_text(CHAT_PROMPT.to_string());
+                self.status_message =
+                    Some("AI 用の説明書をコピーしました。チャットに貼り付けてください".to_string());
+            }
+            RecipeAction::CopyCurrent => {
+                let text = format!(
+                    "今の図の説明です。これを元に修正したレシピ全体を出してください。\n\n{}",
+                    summary_text(&self.doc, 0)
+                );
+                ctx.copy_text(text);
+                self.status_message = Some("今の図の説明をコピーしました".to_string());
+            }
         }
     }
 
@@ -1089,6 +1164,10 @@ impl eframe::App for GridMarkApp {
                         ui.close();
                         self.request_action(PendingAction::LoadSample, &ctx);
                     }
+                    if ui.button(i18n::MENU_APPLY_RECIPE).clicked() {
+                        ui.close();
+                        self.recipe_window.open = true;
+                    }
                     ui.separator();
                     if ui.button(i18n::MENU_OPEN).clicked() {
                         ui.close();
@@ -1439,6 +1518,9 @@ impl eframe::App for GridMarkApp {
                 self.apply_color_variation(variation);
             }
             self.show_variations = open;
+        }
+        if let Some(action) = show_recipe_window(&ctx, &mut self.recipe_window) {
+            self.handle_recipe_action(action, &ctx);
         }
         self.show_unsaved_dialog(&ctx);
         self.show_shortcuts_dialog(&ctx);

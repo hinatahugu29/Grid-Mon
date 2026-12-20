@@ -6,6 +6,7 @@ mod autosave;
 mod canvas;
 mod i18n;
 mod panel;
+mod recipe_window;
 mod settings;
 mod underlay;
 mod variations;

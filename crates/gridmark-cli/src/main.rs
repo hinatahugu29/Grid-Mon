@@ -139,7 +139,7 @@ fn run(raw: Vec<String>) -> Result<ExitCode, String> {
             let [recipe_path] = a.positional.as_slice() else {
                 return Err("apply にはレシピのファイル（または -）を 1 つ指定してください".into());
             };
-            let recipe = Recipe::from_json_str(&read_input(recipe_path)?)?;
+            let recipe = Recipe::from_ai_text(&read_input(recipe_path)?)?;
             let mut doc = match &a.base {
                 Some(p) => Document::load_from_file(p.as_ref())?,
                 None => Document::default(),

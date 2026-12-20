@@ -41,7 +41,8 @@ Cargo ワークスペースによるコアと UI の 2 クレート分離構成�
 - `crates/gridmark-core`: 幾何計算・グリッド生成・隣接グラフ・文書状態・SVG/PNG 書き出し（GUI 非依存）
 - `crates/gridmark-app`: egui デスクトップ UI（バイナリ名: `grid-mon`）
 - `crates/gridmark-cli`: AI・スクリプト向けのコマンドラインツールと MCP サーバー（バイナリ名: `grid-mon-cli`）
-- `docs/ai-guide.md`: レシピ（操作スクリプト）の書き方をまとめた AI 向けの説明書
+- `docs/ai-guide.md`: レシピ（操作スクリプト）の書き方をまとめた AI 向けの説明書（CLI・MCP 向け）
+- `docs/ai-chat-prompt.md`: チャット AI にそのまま渡す説明書（レシピの JSON を出力させる）
 - `examples/recipes/`: レシピの作例
 
 ## ビルドと実行
@@ -80,6 +81,18 @@ Grid-Mon の図は、**レシピ**（JSON の操作スクリプト）からも�
   ]
 }
 ```
+
+### チャット AI と組み合わせる（コマンド不要）
+
+MCP やコマンドを使えない AI（ブラウザの ChatGPT や Claude など）でも、アプリだけで使えます。
+
+1. アプリの「ファイル」→「AI のレシピを適用...」を開き、「説明書をコピー」を押す
+   （中身は [docs/ai-chat-prompt.md](docs/ai-chat-prompt.md)。ファイルを直接渡しても構いません）
+2. チャットに貼り付けて送信し、作りたい図を伝える
+3. AI の返答をそのまま欄に貼り付けて「適用」を押す（説明文やコードブロックが混ざっていても JSON を取り出します）
+4. 直したいときは「今の図の説明をコピー」でチャットに貼り、修正を頼む
+
+適用は「元に戻す」で取り消せます。既定では白紙から作り直し、チェックを外すと今の図に描き足します。
 
 主な操作: `point`（太さ指定可）/ `line` / `rect` / `ellipse` / `circle` / `bucket` / `text`（文字で描く図）/
 `replace_color` / `clear` / `transform`（反転・回転・移動）/ `grid` / `symmetry` / `background` / レイヤー操作
