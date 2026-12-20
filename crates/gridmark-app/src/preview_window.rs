@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
 use gridmark_core::document::{Background, Document};
-use gridmark_core::export_common::ExportOptions;
+use gridmark_core::export_common::{CornerOverride, ExportOptions};
 use gridmark_core::export_png::render_rgba_premultiplied_with_options;
 use gridmark_core::grids::{Cell, GridParams};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -15,7 +15,7 @@ const SYNC_PREVIEW_MAX_CELLS: usize = 12_000;
 /// 高密度では、最後の変更からこの時間だけ待ってから作り直す（塗っている最中は作らない）。
 const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(300);
 
-type PreviewKey = (u64, GridParams, Background, ExportOptions);
+type PreviewKey = (u64, GridParams, Background, ExportOptions, Vec<CornerOverride>, u32);
 type PreviewResult = Result<(u32, Vec<u8>), String>;
 
 /// 書き出し設定（角丸・隙間・トリム）を反映した仕上がりプレビューのテクスチャキャッシュ。
@@ -23,6 +23,7 @@ type PreviewResult = Result<(u32, Vec<u8>), String>;
 /// 文書のリビジョンと書き出し設定が変わったときだけ作り直す。セル数が多いときは、
 /// 変更が落ち着いてから別スレッドでラスタライズし、描画を止めないようにする。
 pub struct ExportPreviewCache {
+    tex_size: u32,
     texture: Option<egui::TextureHandle>,
     built_key: Option<PreviewKey>,
     seen_key: Option<PreviewKey>,
@@ -32,7 +33,14 @@ pub struct ExportPreviewCache {
 
 impl Default for ExportPreviewCache {
     fn default() -> Self {
+        Self::with_size(PREVIEW_TEX_SIZE)
+    }
+}
+
+impl ExportPreviewCache {
+    pub fn with_size(tex_size: u32) -> Self {
         Self {
+            tex_size,
             texture: None,
             built_key: None,
             seen_key: None,
@@ -40,9 +48,7 @@ impl Default for ExportPreviewCache {
             pending: None,
         }
     }
-}
 
-impl ExportPreviewCache {
     /// 現在の文書・書き出し設定に応じたテクスチャ ID を返す（変更があったときだけ再ラスタライズ）。
     pub fn texture_id(
         &mut self,
@@ -52,7 +58,14 @@ impl ExportPreviewCache {
         cells: &[Cell],
         opts: &ExportOptions,
     ) -> Option<egui::TextureId> {
-        let key: PreviewKey = (rev, doc.grid.clone(), doc.background, *opts);
+        let key: PreviewKey = (
+            rev,
+            doc.grid.clone(),
+            doc.background,
+            *opts,
+            doc.corner_overrides.clone(),
+            self.tex_size,
+        );
         if self.seen_key.as_ref() != Some(&key) {
             self.seen_key = Some(key.clone());
             self.changed_at = Instant::now();
@@ -75,9 +88,10 @@ impl ExportPreviewCache {
         }
 
         if self.built_key.as_ref() != Some(&key) && self.pending.is_none() {
+            let tex_size = self.tex_size;
             if cells.len() <= SYNC_PREVIEW_MAX_CELLS {
                 if let Ok((side, rgba)) =
-                    render_rgba_premultiplied_with_options(doc, cells, PREVIEW_TEX_SIZE, opts)
+                    render_rgba_premultiplied_with_options(doc, cells, tex_size, opts)
                 {
                     self.upload(ctx, side, &rgba);
                 }
@@ -90,7 +104,7 @@ impl ExportPreviewCache {
                 let repaint = ctx.clone();
                 std::thread::spawn(move || {
                     let result =
-                        render_rgba_premultiplied_with_options(&doc, &cells, PREVIEW_TEX_SIZE, &opts);
+                        render_rgba_premultiplied_with_options(&doc, &cells, tex_size, &opts);
                     let _ = tx.send(result);
                     repaint.request_repaint();
                 });
@@ -107,8 +121,8 @@ impl ExportPreviewCache {
         match &mut self.texture {
             Some(handle) => handle.set(img, egui::TextureOptions::LINEAR),
             None => {
-                self.texture =
-                    Some(ctx.load_texture("export_finish_preview", img, egui::TextureOptions::LINEAR));
+                let name = format!("export_finish_preview_{}", self.tex_size);
+                self.texture = Some(ctx.load_texture(name, img, egui::TextureOptions::LINEAR));
             }
         }
     }

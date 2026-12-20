@@ -49,6 +49,10 @@ pub const TOOL_LINE: &str = "直線 (L)";
 pub const TOOL_RECT: &str = "矩形 (U)";
 pub const TOOL_ELLIPSE: &str = "楕円 (O)";
 pub const TOOL_SELECT: &str = "選択 (M)";
+pub const TOOL_FILLET: &str = "角丸 (C)";
+pub const HINT_FILLET: &str =
+    "角を左ドラッグで半径調整・クリックで丸/直角切替・Alt+クリックで丸/面取り切替・右クリックで個別設定リセット（対称モード連動）";
+pub const LABEL_SHOW_FILLET_PREVIEW: &str = "キャンバスに角丸・仕上がり表示 (K)";
 pub const LABEL_SELECTION: &str = "選択範囲";
 pub const BTN_FLIP_H: &str = "左右反転 (H)";
 pub const BTN_FLIP_V: &str = "上下反転 (V)";
@@ -98,7 +102,7 @@ pub const BTN_REDO: &str = "やり直す";
 pub const BTN_CLEAR: &str = "全消去";
 pub const BTN_EXPORT_SVG: &str = "SVG 書き出し";
 pub const BTN_COPY_SVG: &str = "SVG コピー";
-pub const LABEL_MERGE_SVG: &str = "同色セルを結合して SVG 出力";
+pub const LABEL_MERGE_SVG: &str = "同色セルを結合して出力（SVG / PNG）";
 pub const BTN_EXPORT_PNG: &str = "PNG 書き出し";
 pub const BTN_COPY_PNG: &str = "PNG コピー";
 pub const BTN_COPY_JSON: &str = "JSON コピー";
@@ -139,6 +143,8 @@ pub const SHORTCUT_ROWS: &[(&str, &str)] = &[
     ("消しゴム + Ctrl+左クリック", "同じ色のつながりをまとめて消す"),
     ("L / U / O", "直線 / 矩形 / 楕円（ドラッグで範囲、右ドラッグで消去）"),
     ("M", "範囲選択（選択内ドラッグで移動、Ctrl+ドラッグで複製、Ctrl+クリックで同じ色のつながりを選択、右クリックで解除）"),
+    ("C", "角丸（フィレット）ツール（角を左ドラッグで半径調整、クリックで丸/直角切替、Alt+クリックで丸/面取り切替、右クリックでリセット）"),
+    ("K", "キャンバスに角丸・仕上がり表示を切替"),
     ("H / V / T / Shift+T", "選択範囲を左右反転 / 上下反転 / 右90° / 左90°"),
     ("Del / Esc / 矢印", "選択範囲を削除 / 選択解除 / 1セル移動"),
     ("Ctrl+A / Ctrl+C / Ctrl+X / Ctrl+V", "全選択 / コピー / 切り取り / 同じ位置に貼り付け"),

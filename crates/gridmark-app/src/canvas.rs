@@ -7,6 +7,9 @@ use gridmark_core::brush::{brush_cells, brush_radius, connected_region};
 
 use crate::render_cache::FillRenderCache;
 use gridmark_core::document::{Background, Document, Fills, Symmetry, flood_fill, symmetry_points};
+use gridmark_core::export_common::{
+    CornerStyle, FilletCorner, MAX_CORNER, collect_fillet_corners,
+};
 use gridmark_core::geometry::{CellRenderMesh, Point, SpatialIndex, parse_hex_color};
 use gridmark_core::grids::Cell;
 use gridmark_core::geometry::polygon_centroid;
@@ -25,6 +28,17 @@ pub enum PaintTool {
     Ellipse,
     /// 範囲選択（ドラッグで選択、選択内からドラッグで移動、Ctrl+ドラッグで複製）。
     Select,
+    /// 個別の角を丸める／面取りするフィレットツール（ドラッグで半径調整）。
+    Fillet,
+}
+
+/// フィレットツールのドラッグ状態。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FilletDrag {
+    pub corner: Point,
+    pub initial_radius: f64,
+    pub style: Option<CornerStyle>,
+    pub dragged: bool,
 }
 
 /// 選択ツールのドラッグ状態。
@@ -104,6 +118,8 @@ pub struct CanvasInteraction {
     pub modified: bool,
     pub stroke_ended: bool,
     pub picked_color: Option<[u8; 3]>,
+    pub fillet_ended: bool,
+    pub fillet_status: Option<String>,
 }
 
 /// キャンバス描画に必要なコンテキスト。
@@ -130,6 +146,10 @@ pub struct CanvasState<'a> {
     pub shape_start: &'a mut Option<(Point, bool)>,
     pub selection: &'a mut Vec<usize>,
     pub select_drag: &'a mut Option<SelectDrag>,
+    pub fillet_drag: &'a mut Option<FilletDrag>,
+    pub fillet_doc_snapshot: &'a mut Option<Document>,
+    /// キャンバス全面の仕上がり（角丸・隙間反映）テクスチャ。Some のときは生メッシュの代わりに描画する。
+    pub canvas_finish_tex: Option<egui::TextureId>,
     pub underlay: Option<UnderlayView>,
     /// 塗りの描画キャッシュと、文書のリビジョン（変更回数）。
     pub fill_cache: &'a mut FillRenderCache,
@@ -253,6 +273,28 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
         && primary_down
         && eyedropper_held;
 
+    // フィレットツール用の角リスト（フィレットツール選択中かつセル数が現実的な範囲のみ収集）
+    let fillet_corners: Vec<FilletCorner> =
+        if state.tool == PaintTool::Fillet && state.cells.len() <= 20_000 {
+            collect_fillet_corners(state.doc, state.cells, &state.doc.export)
+        } else {
+            Vec::new()
+        };
+
+    let find_nearest_corner = |screen_pos: Pos2| -> Option<FilletCorner> {
+        let hit_px = 18.0f32;
+        let hit_sq = hit_px * hit_px;
+        fillet_corners
+            .iter()
+            .filter_map(|&c| {
+                let sp = to_screen([c.point[0] as f32, c.point[1] as f32]);
+                let d2 = (sp.x - screen_pos.x).powi(2) + (sp.y - screen_pos.y).powi(2);
+                (d2 <= hit_sq).then_some((c, d2))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(c, _)| c)
+    };
+
     if is_eyedropper_click {
         if let Some(pos) = pointer_pos {
             let pt = to_canvas(pos);
@@ -262,6 +304,101 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
             {
                 result.picked_color = Some([r, g, b]);
             }
+        }
+    } else if state.tool == PaintTool::Fillet {
+        // 4-F. 個別コーナーフィレットツール（左ドラッグで半径、クリックでトグル、Alt+クリックで丸/面取り切替、右クリックでリセット）
+        if !is_panning && response.clicked_by(PointerButton::Secondary)
+            && let Some(pos) = pointer_pos
+            && let Some(corner) = find_nearest_corner(pos)
+        {
+            let snap = state.doc.clone();
+            let mut removed = false;
+            for sp in symmetry_points(corner.point, state.doc.symmetry) {
+                if state.doc.remove_corner_override(sp, state.cell_size) {
+                    removed = true;
+                }
+            }
+            if removed {
+                *state.fillet_doc_snapshot = Some(snap);
+                result.modified = true;
+                result.fillet_ended = true;
+                result.fillet_status = Some("角の個別設定をリセットしました".to_string());
+            }
+        } else if !is_panning && (response.hovered() || response.dragged()) && primary_down
+            && let Some(pos) = pointer_pos
+        {
+            let pt = to_canvas(pos);
+            if state.fillet_drag.is_none() {
+                if let Some(corner) = find_nearest_corner(pos) {
+                    if alt_held {
+                        // Alt+左クリック: この角の形状（角丸 <-> 面取り）をトグル
+                        let snap = state.doc.clone();
+                        let next_style = match corner.style {
+                            CornerStyle::Round => CornerStyle::Chamfer,
+                            CornerStyle::Chamfer => CornerStyle::Round,
+                        };
+                        let r = if corner.effective_radius > 0.0 {
+                            corner.effective_radius
+                        } else {
+                            0.5
+                        };
+                        for sp in symmetry_points(corner.point, state.doc.symmetry) {
+                            state.doc.set_corner_override(sp, r, Some(next_style), state.cell_size);
+                        }
+                        *state.fillet_doc_snapshot = Some(snap);
+                        result.modified = true;
+                        result.fillet_ended = true;
+                        result.fillet_status = Some(match next_style {
+                            CornerStyle::Round => "角を「角丸 (R)」に切り替えました".to_string(),
+                            CornerStyle::Chamfer => "角を「面取り (C)」に切り替えました".to_string(),
+                        });
+                    } else {
+                        *state.fillet_doc_snapshot = Some(state.doc.clone());
+                        *state.fillet_drag = Some(FilletDrag {
+                            corner: corner.point,
+                            initial_radius: corner.effective_radius,
+                            style: corner.has_override.then_some(corner.style),
+                            dragged: false,
+                        });
+                    }
+                }
+            } else if let Some(mut drag) = *state.fillet_drag {
+                let dist_canvas = (pt[0] - drag.corner[0]).hypot(pt[1] - drag.corner[1]);
+                let dist_px = dist_canvas as f32 * scale;
+                if dist_px > 5.0 {
+                    drag.dragged = true;
+                    // ドラッグ距離をセルサイズ比の半径へ変換（5%刻みで扱いやすく）
+                    let raw = (dist_canvas / state.cell_size.max(1.0)).clamp(0.0, MAX_CORNER);
+                    let snapped = (raw * 20.0).round() / 20.0;
+                    for sp in symmetry_points(drag.corner, state.doc.symmetry) {
+                        state
+                            .doc
+                            .set_corner_override(sp, snapped, drag.style, state.cell_size);
+                    }
+                    result.modified = true;
+                    result.fillet_status = Some(format!("角の半径: {:.0}%", snapped * 100.0));
+                    *state.fillet_drag = Some(drag);
+                }
+            }
+        } else if !primary_down
+            && let Some(drag) = state.fillet_drag.take()
+        {
+            if !drag.dragged {
+                // 動かさずにクリックしただけなら「丸める (50%) <-> 直角固定 (0%)」トグル
+                let next_r = if drag.initial_radius > 0.01 { 0.0 } else { 0.5 };
+                for sp in symmetry_points(drag.corner, state.doc.symmetry) {
+                    state
+                        .doc
+                        .set_corner_override(sp, next_r, drag.style, state.cell_size);
+                }
+                result.modified = true;
+                result.fillet_status = Some(if next_r == 0.0 {
+                    "角を直角（0%）に固定しました".to_string()
+                } else {
+                    "角を 50% 丸めました（ドラッグで自由調整）".to_string()
+                });
+            }
+            result.fillet_ended = true;
         }
     } else if state.tool == PaintTool::Bucket {
         // 4-A. バケツ塗り（クリック時に連結領域を一括塗り／右クリック・Alt+左で一括消去）
@@ -536,23 +673,30 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
         );
     }
 
-    // 5-2. 塗り済みセルを単一メッシュで GPU へ一括投入
-    // 表示中の全レイヤーを重ねた塗りを描く。塗りが変わらない限りメッシュを使い回す。
+    // 5-2. 塗り済みセルを単一メッシュで GPU へ一括投入（仕上がりプレビュー時はラスタライズ済みテクスチャを描画）
     if result.modified {
-        // このフレームで塗りが変わった（リビジョンの更新は次のフレームになる）
         state.fill_cache.invalidate();
     }
     state
         .fill_cache
         .ensure(state.render_rev, state.doc, state.cells, state.meshes);
-    let fill_mesh = state.fill_cache.placed_mesh(canvas_rect, None);
-    if !fill_mesh.is_empty() {
-        canvas_painter.add(Shape::Mesh(fill_mesh));
+    if let Some(finish_tex) = state.canvas_finish_tex {
+        canvas_painter.image(
+            finish_tex,
+            canvas_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        let fill_mesh = state.fill_cache.placed_mesh(canvas_rect, None);
+        if !fill_mesh.is_empty() {
+            canvas_painter.add(Shape::Mesh(fill_mesh));
+        }
     }
 
-    // 5-3. ホバープレビュー（パン中・ドラッグ中でないとき、選択ツール以外）
+    // 5-3. ホバープレビュー（パン中・ドラッグ中でないとき、選択・フィレットツール以外）
     if response.hovered()
-        && state.tool != PaintTool::Select
+        && !matches!(state.tool, PaintTool::Select | PaintTool::Fillet)
         && !is_panning
         && !space_held
         && !primary_down
@@ -699,6 +843,62 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
                     })
                     .collect();
                 canvas_painter.add(Shape::closed_line(pts, outline));
+            }
+        }
+    }
+
+    // 5-3d. フィレットツールの角ハンドル表示
+    if state.tool == PaintTool::Fillet && !fillet_corners.is_empty() {
+        let hovered_corner = response
+            .hover_pos()
+            .and_then(&find_nearest_corner)
+            .map(|c| c.point);
+        let active_pt = state.fillet_drag.map(|d| d.corner).or(hovered_corner);
+
+        for c in &fillet_corners {
+            let sp = to_screen([c.point[0] as f32, c.point[1] as f32]);
+            let is_active = active_pt
+                .is_some_and(|p| (p[0] - c.point[0]).hypot(p[1] - c.point[1]) < 1.0);
+            let r_px = if is_active {
+                7.0
+            } else if c.has_override {
+                5.5
+            } else {
+                4.2
+            };
+            let fill = if c.has_override {
+                Color32::from_rgb(250, 204, 21) // 個別指定あり: 鮮やかな黄
+            } else if c.is_outer {
+                Color32::from_rgb(56, 189, 248) // 外角: シアン
+            } else {
+                Color32::from_rgb(244, 114, 182) // 内角: ピンク
+            };
+            canvas_painter.circle_filled(sp, r_px, fill);
+            canvas_painter.circle_stroke(
+                sp,
+                r_px,
+                Stroke::new(if is_active { 2.0 } else { 1.2 }, Color32::WHITE),
+            );
+            if is_active {
+                let prefix = match c.style {
+                    CornerStyle::Round => "R",
+                    CornerStyle::Chamfer => "C",
+                };
+                let label = if c.effective_radius <= 0.001 {
+                    "直角 (0%)".to_string()
+                } else {
+                    format!("{prefix} {:.0}%", c.effective_radius * 100.0)
+                };
+                let text_pos = sp + Vec2::new(10.0, -12.0);
+                let galley = canvas_painter.layout_no_wrap(
+                    label,
+                    egui::FontId::proportional(12.0),
+                    Color32::WHITE,
+                );
+                let bg_rect =
+                    Rect::from_min_size(text_pos - Vec2::new(4.0, 2.0), galley.size() + Vec2::new(8.0, 4.0));
+                canvas_painter.rect_filled(bg_rect, 4.0, Color32::from_black_alpha(190));
+                canvas_painter.galley(text_pos, galley, Color32::WHITE);
             }
         }
     }

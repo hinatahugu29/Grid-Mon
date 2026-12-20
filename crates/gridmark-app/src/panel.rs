@@ -154,6 +154,7 @@ pub struct PanelState<'a> {
     pub brush_size: u8,
     pub eraser_size: u8,
     pub show_grid_lines: &'a mut bool,
+    pub show_fillet_preview: &'a mut bool,
     pub recent_colors: &'a [[u8; 3]],
     pub selection_len: usize,
     pub underlay: Option<&'a mut Underlay>,
@@ -290,12 +291,16 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
                 (PaintTool::Rect, i18n::TOOL_RECT),
                 (PaintTool::Ellipse, i18n::TOOL_ELLIPSE),
                 (PaintTool::Select, i18n::TOOL_SELECT),
+                (PaintTool::Fillet, i18n::TOOL_FILLET),
             ] {
                 if ui.selectable_label(*state.tool == tool, label).clicked() {
                     *state.tool = tool;
                 }
             }
         });
+        if *state.tool == PaintTool::Fillet {
+            ui.small(i18n::HINT_FILLET);
+        }
 
         // ペン・消しゴムの太さ（それぞれ別に覚える）
         if matches!(*state.tool, PaintTool::Brush | PaintTool::Eraser) {
@@ -565,6 +570,8 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
         // 6. 表示
         section_heading(ui, i18n::SEC_DISPLAY);
         ui.checkbox(state.show_grid_lines, i18n::LABEL_SHOW_GRID_LINES);
+        ui.checkbox(state.show_fillet_preview, i18n::LABEL_SHOW_FILLET_PREVIEW)
+            .on_hover_text("角丸・面取り・セルの隙間をメインキャンバス上でもリアルタイム確認します（角丸ツール時は自動 ON）");
         ui.horizontal(|ui| {
             ui.label(format!("ズーム: {:.0}%", state.zoom * 100.0));
             if ui.small_button(i18n::BTN_RESET_VIEW).clicked() {

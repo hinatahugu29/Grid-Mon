@@ -29,7 +29,9 @@ use gridmark_core::selection::{
 use gridmark_core::trace::{TraceOptions, trace_rgba_to_fills};
 
 use crate::autosave;
-use crate::canvas::{CanvasState, CanvasView, PaintTool, SelectDrag, UnderlayView, show_canvas};
+use crate::canvas::{
+    CanvasState, CanvasView, FilletDrag, PaintTool, SelectDrag, UnderlayView, show_canvas,
+};
 use crate::gallery::{GalleryWindow, show_gallery_window};
 use crate::generator_window::{GeneratorWindow, show_generator_window};
 use crate::i18n;
@@ -105,6 +107,7 @@ pub struct GridMarkApp {
     palette_preset_idx: usize,
     tool: PaintTool,
     show_grid_lines: bool,
+    show_fillet_preview: bool,
     png_size: u32,
 
     // ストローク中の Undo スナップショットと補間用座標
@@ -117,6 +120,8 @@ pub struct GridMarkApp {
     selection: Vec<usize>,
     selection_grid: GridParams,
     select_drag: Option<SelectDrag>,
+    fillet_drag: Option<FilletDrag>,
+    fillet_doc_snapshot: Option<Document>,
     clipboard: SelectionClipboard,
 
     // 設定・下絵・ウィンドウ
@@ -132,6 +137,7 @@ pub struct GridMarkApp {
     generator_window: GeneratorWindow,
     preview_window: PreviewWindow,
     export_preview_cache: ExportPreviewCache,
+    canvas_finish_cache: ExportPreviewCache,
     snapshots: Vec<Snapshot>,
     show_snapshots: bool,
 
@@ -186,6 +192,7 @@ impl GridMarkApp {
             palette_preset_idx: 0,
             tool: PaintTool::Brush,
             show_grid_lines: true,
+            show_fillet_preview: false,
             png_size: DEFAULT_PNG_SIZE,
             stroke_snapshot: None,
             stroke_changed: false,
@@ -194,6 +201,8 @@ impl GridMarkApp {
             selection: Vec::new(),
             selection_grid: doc_grid_for_selection,
             select_drag: None,
+            fillet_drag: None,
+            fillet_doc_snapshot: None,
             clipboard: SelectionClipboard::default(),
             settings: AppSettings::load(),
             custom_palette_name: String::new(),
@@ -207,6 +216,7 @@ impl GridMarkApp {
             generator_window: GeneratorWindow::default(),
             preview_window: PreviewWindow::default(),
             export_preview_cache: ExportPreviewCache::default(),
+            canvas_finish_cache: ExportPreviewCache::with_size(640),
             snapshots: Vec::new(),
             show_snapshots: false,
             current_path: None,
@@ -1168,6 +1178,8 @@ impl GridMarkApp {
         let mut act_paste = false;
         let mut act_nudge: Option<(f64, f64)> = None;
         let mut act_brush_size_delta: i32 = 0;
+        let mut act_fillet_tool = false;
+        let mut act_toggle_fillet_preview = false;
         let selection_active = !self.selection.is_empty();
 
         ctx.input(|i| {
@@ -1286,6 +1298,12 @@ impl GridMarkApp {
                 if i.key_pressed(egui::Key::M) {
                     act_select_tool = true;
                 }
+                if i.key_pressed(egui::Key::C) {
+                    act_fillet_tool = true;
+                }
+                if i.key_pressed(egui::Key::K) {
+                    act_toggle_fillet_preview = true;
+                }
                 if i.key_pressed(egui::Key::G) {
                     act_toggle_grid = true;
                 }
@@ -1377,6 +1395,12 @@ impl GridMarkApp {
         }
         if act_toggle_grid {
             self.show_grid_lines = !self.show_grid_lines;
+        }
+        if act_fillet_tool {
+            self.tool = PaintTool::Fillet;
+        }
+        if act_toggle_fillet_preview {
+            self.show_fillet_preview = !self.show_fillet_preview;
         }
         if act_cycle_sym {
             self.cycle_symmetry();
@@ -1711,6 +1735,7 @@ impl eframe::App for GridMarkApp {
                     custom_palette_name: &mut self.custom_palette_name,
                     tool: &mut self.tool,
                     show_grid_lines: &mut self.show_grid_lines,
+                    show_fillet_preview: &mut self.show_fillet_preview,
                     recent_colors: &self.settings.recent_colors,
                     brush_size: self.settings.brush_size(),
                     eraser_size: self.settings.eraser_size(),
@@ -1899,10 +1924,31 @@ impl eframe::App for GridMarkApp {
         if self.tool != PaintTool::Select && self.select_drag.take().is_some() {
             self.last_paint_pos = None;
         }
+        if self.tool != PaintTool::Fillet {
+            self.fillet_drag = None;
+            self.fillet_doc_snapshot = None;
+        }
         // 図形ツール以外へ切り替えたら、途中の図形ドラッグは破棄する
         if self.tool.shape_kind().is_none() && self.shape_start.take().is_some() {
             self.last_paint_pos = None;
         }
+
+        // キャンバス上の仕上がり（角丸・隙間反映）テクスチャ（角丸ツール中または表示 ON のとき）
+        let show_canvas_finish = self.show_fillet_preview || self.tool == PaintTool::Fillet;
+        let canvas_finish_tex = if show_canvas_finish {
+            let mut canvas_opts = self.doc.export;
+            // キャンバス全体座標（0..1000）とぴったり重ねるため trim は無効にする
+            canvas_opts.trim = false;
+            self.canvas_finish_cache.texture_id(
+                &ctx,
+                self.doc_rev,
+                &self.doc,
+                &self.cache.cells,
+                &canvas_opts,
+            )
+        } else {
+            None
+        };
 
         // 左側メインキャンバス
         let active_hex = format_hex_color(self.active_color_rgb);
@@ -1930,6 +1976,9 @@ impl eframe::App for GridMarkApp {
                     shape_start: &mut self.shape_start,
                     selection: &mut self.selection,
                     select_drag: &mut self.select_drag,
+                    fillet_drag: &mut self.fillet_drag,
+                    fillet_doc_snapshot: &mut self.fillet_doc_snapshot,
+                    canvas_finish_tex,
                     underlay: self
                         .underlay
                         .as_ref()
@@ -1953,6 +2002,15 @@ impl eframe::App for GridMarkApp {
         }
         if canvas_interaction.modified {
             self.mark_dirty();
+        }
+        if let Some(msg) = canvas_interaction.fillet_status {
+            self.status_message = Some(msg);
+        }
+        if canvas_interaction.fillet_ended
+            && let Some(prev_doc) = self.fillet_doc_snapshot.take()
+            && prev_doc != self.doc
+        {
+            self.history.push(prev_doc);
         }
         if canvas_interaction.stroke_ended {
             if let Some(snapshot) = self.stroke_snapshot.take()
