@@ -111,6 +111,11 @@ pub const LABEL_GAP: &str = "セル間の隙間";
 
 pub const DIALOG_UNSAVED_TITLE: &str = "未保存の変更があります";
 pub const DIALOG_UNSAVED_BODY: &str = "変更を保存せずに続行しますか？";
+pub const DIALOG_EXTERNAL_TITLE: &str = "ファイルが外部で更新されました";
+pub const DIALOG_EXTERNAL_BODY: &str =
+    "開いているファイルが CLI・MCP などで更新されましたが、まだ保存していない編集があります。\n外部の内容を読み込んでも、「元に戻す」で今の編集に戻せます。";
+pub const BTN_EXTERNAL_LOAD: &str = "外部の内容を読み込む";
+pub const BTN_EXTERNAL_KEEP: &str = "今の編集を残す";
 pub const BTN_SAVE_AND_CONTINUE: &str = "保存して続行";
 pub const BTN_DISCARD_AND_CONTINUE: &str = "破棄して続行";
 pub const BTN_CANCEL: &str = "キャンセル";
@@ -160,6 +165,15 @@ pub fn grid_type_label(gt: GridType) -> &'static str {
         GridType::Iso => "アイソメトリック",
         GridType::Diamond => "ダイヤモンド",
         GridType::CircleInSquare => "円 in 四角",
+        GridType::Brick => "レンガ",
+        GridType::Octagon => "八角形＋四角",
+        GridType::Trihex => "六角＋三角",
+        GridType::Sunburst => "サンバースト",
+        GridType::Nested => "入れ子の四角",
+        GridType::Overlap => "重なり円",
+        GridType::Flower => "フラワー・オブ・ライフ",
+        GridType::Rosette => "ロゼット",
+        GridType::Rings => "三つの輪",
     }
 }
 

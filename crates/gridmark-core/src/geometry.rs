@@ -513,17 +513,21 @@ pub fn format_hex_color(rgb: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
 }
 
-/// セル同士が辺を共有している隣接リストを O(V) で構築する（バケツ塗り用）。
+/// セル同士が辺を共有している隣接リストを構築する（バケツ塗り用）。
+///
+/// 全セルの辺を量子化した端点の組で表し、並べ替えて同じ辺を持つセルどうしを結ぶ。
+/// ハッシュ表を使うより割り当てが少なく、高密度（数万セル）でも速い。
 pub fn build_adjacency(cells: &[crate::grids::Cell]) -> Vec<Vec<usize>> {
-    use std::collections::HashMap;
-
-    type QPt = (i64, i64);
     #[inline]
-    fn quantize(p: Point) -> QPt {
-        ((p[0] * 100.0).round() as i64, (p[1] * 100.0).round() as i64)
+    fn quantize(p: Point) -> u64 {
+        // 0.01 単位で量子化した x, y を 32bit ずつ詰める（論理座標 0〜1000 の範囲を十分に覆う）
+        let x = ((p[0] * 100.0).round() as i64 + (1 << 30)) as u64 & 0xffff_ffff;
+        let y = ((p[1] * 100.0).round() as i64 + (1 << 30)) as u64 & 0xffff_ffff;
+        (x << 32) | y
     }
 
-    let mut edge_map: HashMap<(QPt, QPt), Vec<usize>> = HashMap::with_capacity(cells.len() * 4);
+    let total: usize = cells.iter().map(|c| c.points.len()).sum();
+    let mut edges: Vec<(u64, u64, u32)> = Vec::with_capacity(total);
     for (cell_idx, cell) in cells.iter().enumerate() {
         let n = cell.points.len();
         if n < 3 {
@@ -535,20 +539,23 @@ pub fn build_adjacency(cells: &[crate::grids::Cell]) -> Vec<Vec<usize>> {
             if a == b {
                 continue;
             }
-            let key = if a <= b { (a, b) } else { (b, a) };
-            edge_map.entry(key).or_default().push(cell_idx);
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            edges.push((lo, hi, cell_idx as u32));
         }
     }
+    edges.sort_unstable();
 
     let mut adj = vec![Vec::new(); cells.len()];
-    for owners in edge_map.values() {
-        if owners.len() < 2 {
-            continue;
+    let mut start = 0;
+    while start < edges.len() {
+        let key = (edges[start].0, edges[start].1);
+        let mut end = start + 1;
+        while end < edges.len() && (edges[end].0, edges[end].1) == key {
+            end += 1;
         }
-        for i in 0..owners.len() {
-            for j in (i + 1)..owners.len() {
-                let u = owners[i];
-                let v = owners[j];
+        for i in start..end {
+            for j in (i + 1)..end {
+                let (u, v) = (edges[i].2 as usize, edges[j].2 as usize);
                 if u != v {
                     if !adj[u].contains(&v) {
                         adj[u].push(v);
@@ -559,6 +566,7 @@ pub fn build_adjacency(cells: &[crate::grids::Cell]) -> Vec<Vec<usize>> {
                 }
             }
         }
+        start = end;
     }
     adj
 }

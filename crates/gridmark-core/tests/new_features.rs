@@ -11,7 +11,7 @@ use gridmark_core::trace::{TraceOptions, trace_rgba_to_fills};
 
 #[test]
 fn high_density_generation_and_spatial_index_work() {
-    // 密度 96（Square: 9,216 セル）の生成・メッシュ・空間インデックス・当たり判定
+    // 最大密度 256（Square: 65,536 セル）の生成・メッシュ・空間インデックス・当たり判定・隣接
     let params = GridParams {
         grid_type: GridType::Square,
         density: GridParams::MAX_DENSITY,
@@ -23,11 +23,15 @@ fn high_density_generation_and_spatial_index_work() {
     let spatial = SpatialIndex::build(&cells, CANVAS_SIZE, CANVAS_SIZE, dim);
     let elapsed = t0.elapsed();
 
-    assert_eq!(cells.len(), (96 * 96) as usize);
+    assert_eq!(cells.len(), (256 * 256) as usize);
     assert_eq!(meshes.len(), cells.len());
     assert!(spatial.hit_test([500.0, 500.0], &cells).is_some());
+    // 四角格子の隣接: 内側 4、辺 3、角 2
+    let adj = gridmark_core::geometry::build_adjacency(&cells);
+    let total: usize = adj.iter().map(Vec::len).sum();
+    assert_eq!(total, 4 * 256 * 255);
     eprintln!(
-        "Square density=96 ({} cells, spatial_dim={}): build={:?}",
+        "Square density=256 ({} cells, spatial_dim={}): build={:?}",
         cells.len(),
         dim,
         elapsed

@@ -1,5 +1,6 @@
 //! 右側操作パネルの UI 構築。
 
+use crate::render_cache::FillRenderCache;
 use eframe::egui::{self, Color32, Mesh, Pos2, Shape, Stroke, Vec2};
 use gridmark_core::CANVAS_SIZE;
 use gridmark_core::brush::{MAX_BRUSH_SIZE, MIN_BRUSH_SIZE};
@@ -132,10 +133,16 @@ pub struct PanelActions {
 pub const PNG_SIZES: [u32; 4] = [512, 1024, 2048, 4096];
 
 /// パネル描画に必要な状態参照。
+/// これより高い密度では、スライダーのドラッグ中に絵を写し替えない（手を離したときに適用）。
+const LIVE_DENSITY_LIMIT: u32 = 64;
+
 pub struct PanelState<'a> {
     pub doc: &'a mut Document,
+    /// 密度スライダーをドラッグ中で、まだ適用していない値。
+    pub density_drag: &'a mut Option<u32>,
+    /// 塗りの描画キャッシュ（単色プレビューに使う。アプリ側で最新にしてから渡す）。
+    pub fill_cache: &'a mut FillRenderCache,
     pub cells: &'a [Cell],
-    pub meshes: &'a [CellRenderMesh],
     pub active_color_rgb: &'a mut [u8; 3],
     pub palette_preset_idx: &'a mut usize,
     pub custom_palettes: &'a [CustomPalette],
@@ -169,46 +176,73 @@ pub struct PanelState<'a> {
 pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions {
     let mut actions = PanelActions::default();
 
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 8.0;
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_max_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 8.0;
 
         // 1. グリッド種別
         section_heading(ui, i18n::SEC_GRID_TYPE);
-        ui.horizontal_wrapped(|ui| {
-            for gt in GridType::ALL {
-                let selected = state.doc.grid.grid_type == gt;
-                if ui
-                    .selectable_label(selected, i18n::grid_type_label(gt))
-                    .clicked()
-                    && !selected
+        for (group_label, construction) in [("タイル", false), ("円・作図線", true)] {
+            ui.small(group_label);
+            ui.horizontal_wrapped(|ui| {
+                for gt in GridType::ALL
+                    .into_iter()
+                    .filter(|gt| gt.is_construction() == construction)
                 {
-                    state.doc.grid.grid_type = gt;
-                    actions.grid_changed = true;
-                    actions.doc_changed = true;
+                    let selected = state.doc.grid.grid_type == gt;
+                    let mut resp = ui.selectable_label(selected, i18n::grid_type_label(gt));
+                    if gt.max_density() < GridParams::MAX_DENSITY {
+                        resp = resp.on_hover_text(format!("密度は {} まで", gt.max_density()));
+                    }
+                    if resp.clicked() && !selected {
+                        state.doc.grid.grid_type = gt;
+                        // 種別ごとの密度の上限に合わせる
+                        state.doc.grid.density = state.doc.grid.clamped_density();
+                        actions.grid_changed = true;
+                        actions.doc_changed = true;
+                    }
                 }
-            }
-        });
+            });
+        }
         ui.checkbox(state.carry_over_on_grid_switch, i18n::LABEL_CARRY_OVER);
         ui.separator();
 
         // 2. 密度
         section_heading(ui, i18n::SEC_DENSITY);
         let prev_density = state.doc.grid.density;
+        let max_density = state.doc.grid.max_density();
+        // 高密度ではグリッドの作り直しと絵の写し替えに時間がかかるため、
+        // ドラッグ中は数値だけ動かし、手を離したときに 1 回だけ適用する
+        let mut density_value = state.density_drag.unwrap_or(state.doc.grid.density);
         let density_resp = ui.add(
-            egui::Slider::new(
-                &mut state.doc.grid.density,
-                GridParams::MIN_DENSITY..=GridParams::MAX_DENSITY,
-            )
-            .logarithmic(true)
-            .step_by(1.0),
+            egui::Slider::new(&mut density_value, GridParams::MIN_DENSITY..=max_density)
+                .logarithmic(true)
+                .step_by(1.0),
         );
-        actions.density_dragging = density_resp.dragged();
+        let heavy = density_value.max(state.doc.grid.density) > LIVE_DENSITY_LIMIT;
+        if density_resp.dragged() && heavy {
+            *state.density_drag = Some(density_value);
+        } else {
+            *state.density_drag = None;
+            state.doc.grid.density = density_value;
+        }
+        actions.density_dragging = density_resp.dragged() && !heavy;
+        if state.density_drag.is_some() {
+            ui.small("離すと適用します");
+        }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
-            for d in [8_u32, 16, 24, 32, 48, 64, 96] {
+            for d in [8_u32, 16, 24, 32, 48, 64, 96, 128, 192, 256]
+                .into_iter()
+                .filter(|&d| d <= max_density)
+            {
                 if ui
                     .selectable_label(state.doc.grid.density == d, format!("{d}"))
-                    .on_hover_text(if d >= 32 {
+                    .on_hover_text(if d > LIVE_DENSITY_LIMIT {
+                        "超高解像度（画像に近い表現・トレース向け。操作はやや重くなります）"
+                    } else if d >= 32 {
                         "高解像度（AI作図・精密トレース向け）"
                     } else {
                         "標準解像度（ロゴ・アイコン向け）"
@@ -753,7 +787,7 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
         {
             state.export_opts.gap = gap_pct as f64 / 100.0;
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.small(i18n::LABEL_PNG_SIZE);
             for &sz in &PNG_SIZES {
                 if ui
@@ -800,7 +834,7 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
 
         // 9. リアルタイム小サイズ・モノクロ・仕上がりプレビュー
         section_heading(ui, i18n::SEC_PREVIEW);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.vertical(|ui| {
                 draw_textured_preview(
                     ui,
@@ -811,33 +845,29 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
                 );
                 ui.small("仕上がり");
             });
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             ui.vertical(|ui| {
-                draw_mini_preview(
+                draw_cached_mini_preview(
                     ui,
                     52.0,
-                    state.doc,
-                    state.cells,
-                    state.meshes,
+                    state.fill_cache,
                     Color32::WHITE,
-                    Some(Color32::from_rgb(15, 23, 42)),
+                    Color32::from_rgb(15, 23, 42),
                 );
-                ui.small("単色(白地)");
+                ui.small("単色(白)");
             });
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             ui.vertical(|ui| {
-                draw_mini_preview(
+                draw_cached_mini_preview(
                     ui,
                     52.0,
-                    state.doc,
-                    state.cells,
-                    state.meshes,
+                    state.fill_cache,
                     Color32::from_rgb(15, 23, 42),
-                    Some(Color32::WHITE),
+                    Color32::WHITE,
                 );
-                ui.small("単色(黒地)");
+                ui.small("単色(黒)");
             });
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             ui.vertical(|ui| {
                 ui.add_space(12.0);
                 draw_textured_preview(
@@ -871,6 +901,23 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
 
 fn section_heading(ui: &mut egui::Ui, title: &str) {
     ui.strong(title);
+}
+
+/// 描画キャッシュを使った単色の小さなプレビュー（高密度でも毎フレーム組み直さない）。
+fn draw_cached_mini_preview(
+    ui: &mut egui::Ui,
+    size: f32,
+    cache: &mut FillRenderCache,
+    bg_color: Color32,
+    color: Color32,
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 4.0, bg_color);
+    let mesh = cache.placed_mesh(rect, Some(color));
+    if !mesh.is_empty() {
+        painter.add(Shape::Mesh(mesh));
+    }
 }
 
 pub fn draw_mini_preview(

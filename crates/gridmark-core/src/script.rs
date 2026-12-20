@@ -440,7 +440,7 @@ fn apply_op(
                     params.density,
                     clamped,
                     GridParams::MIN_DENSITY,
-                    GridParams::MAX_DENSITY
+                    params.max_density()
                 )
             });
             params.density = clamped;
@@ -881,7 +881,9 @@ fn serde_plain<T: Serialize>(v: &T) -> String {
 pub fn default_text_size(doc: &Document) -> usize {
     let d = doc.grid.clamped_density() as usize;
     match doc.grid.grid_type {
-        GridType::Square | GridType::CircleInSquare => d.min(48),
+        GridType::Square | GridType::CircleInSquare | GridType::Octagon => d.min(48),
+        GridType::Brick => (d * 2).min(48),
+        gt if gt.is_construction() => 48,
         _ => (d * 2).min(48),
     }
 }

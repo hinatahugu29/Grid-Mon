@@ -1,19 +1,45 @@
 //! 仕上がりプレビュー（角丸・隙間・トリム反映）、アイコン枠マスク、ロゴ＋テキストのロックアッププレビュー。
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
-use gridmark_core::document::Document;
+use gridmark_core::document::{Background, Document};
 use gridmark_core::export_common::ExportOptions;
 use gridmark_core::export_png::render_rgba_premultiplied_with_options;
-use gridmark_core::grids::Cell;
+use gridmark_core::grids::{Cell, GridParams};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 const PREVIEW_TEX_SIZE: u32 = 256;
 
+/// これ以下のセル数なら、仕上がりプレビューをその場で作り直す（十分に速い）。
+const SYNC_PREVIEW_MAX_CELLS: usize = 12_000;
+/// 高密度では、最後の変更からこの時間だけ待ってから作り直す（塗っている最中は作らない）。
+const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(300);
+
+type PreviewKey = (u64, GridParams, Background, ExportOptions);
+type PreviewResult = Result<(u32, Vec<u8>), String>;
+
 /// 書き出し設定（角丸・隙間・トリム）を反映した仕上がりプレビューのテクスチャキャッシュ。
-#[derive(Default)]
+///
+/// 文書のリビジョンと書き出し設定が変わったときだけ作り直す。セル数が多いときは、
+/// 変更が落ち着いてから別スレッドでラスタライズし、描画を止めないようにする。
 pub struct ExportPreviewCache {
     texture: Option<egui::TextureHandle>,
-    last_doc: Option<Document>,
-    last_opts: Option<ExportOptions>,
+    built_key: Option<PreviewKey>,
+    seen_key: Option<PreviewKey>,
+    changed_at: Instant,
+    pending: Option<(PreviewKey, Receiver<PreviewResult>)>,
+}
+
+impl Default for ExportPreviewCache {
+    fn default() -> Self {
+        Self {
+            texture: None,
+            built_key: None,
+            seen_key: None,
+            changed_at: Instant::now(),
+            pending: None,
+        }
+    }
 }
 
 impl ExportPreviewCache {
@@ -21,29 +47,70 @@ impl ExportPreviewCache {
     pub fn texture_id(
         &mut self,
         ctx: &egui::Context,
+        rev: u64,
         doc: &Document,
         cells: &[Cell],
         opts: &ExportOptions,
     ) -> Option<egui::TextureId> {
-        let needs_rebuild = self.texture.is_none()
-            || self.last_doc.as_ref() != Some(doc)
-            || self.last_opts.as_ref() != Some(opts);
+        let key: PreviewKey = (rev, doc.grid.clone(), doc.background, *opts);
+        if self.seen_key.as_ref() != Some(&key) {
+            self.seen_key = Some(key.clone());
+            self.changed_at = Instant::now();
+        }
 
-        if needs_rebuild
-            && let Ok((side, rgba)) =
-                render_rgba_premultiplied_with_options(doc, cells, PREVIEW_TEX_SIZE, opts)
-        {
-            let img = egui::ColorImage::from_rgba_premultiplied(
-                [side as usize, side as usize],
-                &rgba,
-            );
-            let handle =
-                ctx.load_texture("export_finish_preview", img, egui::TextureOptions::LINEAR);
-            self.texture = Some(handle);
-            self.last_doc = Some(doc.clone());
-            self.last_opts = Some(*opts);
+        // 別スレッドの結果を受け取る
+        if let Some((pending_key, rx)) = &self.pending {
+            match rx.try_recv() {
+                Ok(result) => {
+                    let pending_key = pending_key.clone();
+                    self.pending = None;
+                    if let Ok((side, rgba)) = result {
+                        self.upload(ctx, side, &rgba);
+                    }
+                    self.built_key = Some(pending_key);
+                }
+                Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(50)),
+                Err(TryRecvError::Disconnected) => self.pending = None,
+            }
+        }
+
+        if self.built_key.as_ref() != Some(&key) && self.pending.is_none() {
+            if cells.len() <= SYNC_PREVIEW_MAX_CELLS {
+                if let Ok((side, rgba)) =
+                    render_rgba_premultiplied_with_options(doc, cells, PREVIEW_TEX_SIZE, opts)
+                {
+                    self.upload(ctx, side, &rgba);
+                }
+                self.built_key = Some(key);
+            } else if self.changed_at.elapsed() >= PREVIEW_DEBOUNCE {
+                let (tx, rx) = mpsc::channel();
+                let doc = doc.clone();
+                let cells = cells.to_vec();
+                let opts = *opts;
+                let repaint = ctx.clone();
+                std::thread::spawn(move || {
+                    let result =
+                        render_rgba_premultiplied_with_options(&doc, &cells, PREVIEW_TEX_SIZE, &opts);
+                    let _ = tx.send(result);
+                    repaint.request_repaint();
+                });
+                self.pending = Some((key, rx));
+            } else {
+                ctx.request_repaint_after(PREVIEW_DEBOUNCE.saturating_sub(self.changed_at.elapsed()));
+            }
         }
         self.texture.as_ref().map(|t| t.id())
+    }
+
+    fn upload(&mut self, ctx: &egui::Context, side: u32, rgba: &[u8]) {
+        let img = egui::ColorImage::from_rgba_premultiplied([side as usize, side as usize], rgba);
+        match &mut self.texture {
+            Some(handle) => handle.set(img, egui::TextureOptions::LINEAR),
+            None => {
+                self.texture =
+                    Some(ctx.load_texture("export_finish_preview", img, egui::TextureOptions::LINEAR));
+            }
+        }
     }
 }
 

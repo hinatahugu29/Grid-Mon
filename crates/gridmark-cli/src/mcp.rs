@@ -153,7 +153,7 @@ fn tool_list() -> Value {
             "description": "作業中の文書を新しくする（Undo で戻せる）。",
             "inputSchema": {"type": "object", "properties": {
                 "grid_type": {"type": "string", "enum": grid_types, "description": "グリッドの種類（既定 square）"},
-                "density": {"type": "integer", "minimum": GridParams::MIN_DENSITY, "maximum": GridParams::MAX_DENSITY, "description": "密度（既定 8）"},
+                "density": {"type": "integer", "minimum": GridParams::MIN_DENSITY, "maximum": GridParams::MAX_DENSITY, "description": "密度（既定 8）。上限は種類ごと: square・hex・polar・brick は 256、diamond・octagon は 192、tri・iso は 160、diag は 128、circleinsquare は 112、trihex・sunburst・nested は 96、overlap・flower・rosette は 48、rings は 32（超えた値は丸める）"},
                 "symmetry": {"type": "string", "enum": symmetries},
                 "background": {"type": "string", "enum": backgrounds}
             }}
@@ -250,8 +250,8 @@ fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Valu
                 doc.grid.grid_type = t;
             }
             if let Some(d) = args.get("density").and_then(Value::as_u64) {
-                doc.grid.density =
-                    (d as u32).clamp(GridParams::MIN_DENSITY, GridParams::MAX_DENSITY);
+                doc.grid.density = d.min(u32::MAX as u64) as u32;
+                doc.grid.density = doc.grid.clamped_density();
             }
             if let Some(s) = parse_enum::<Symmetry>(args, "symmetry")? {
                 doc.symmetry = s;

@@ -85,7 +85,7 @@ fn warnings_do_not_abort_and_grid_change_carries() {
             {"op": "add_layer", "name": "上"},
             {"op": "circle", "center": [0.75, 0.75], "radius": 0.1, "color": "#0f0"},
             {"op": "grid", "type": "hex", "carry": false},
-            {"op": "grid", "density": 99}
+            {"op": "grid", "density": 999}
           ]
         }"##,
     );
@@ -101,7 +101,8 @@ fn warnings_do_not_abort_and_grid_change_carries() {
 
 #[test]
 fn all_grid_types_accept_shapes() {
-    for gt in GridType::ALL {
+    // サンバーストは扇形が描画領域の端まで届くため、小さな円の内側に入るマスが無い（仕様）
+    for gt in GridType::ALL.into_iter().filter(|&gt| gt != GridType::Sunburst) {
         let mut doc = Document::default();
         let mut r = recipe(
             r##"{"ops":[{"op":"circle","center":[0.5,0.5],"radius":0.3,"color":"#123456"},

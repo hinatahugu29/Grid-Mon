@@ -388,3 +388,40 @@ fn layers_are_exported_and_old_json_still_loads() {
     assert_eq!(doc.layer_fills(0).len(), 4);
     assert_eq!(doc.layer_fills(1).len(), 4);
 }
+
+#[test]
+fn history_respects_memory_budget() {
+    use gridmark_core::document::ApproxSize;
+    // 1 件あたり約 100 セル分の塗り
+    let make = |seed: usize| -> Fills {
+        (0..100)
+            .map(|i| (format!("s-{seed}-{i}"), "#112233".to_string()))
+            .collect()
+    };
+    let one = make(0).approx_size();
+    let mut history: History<Fills> = History::with_limits(100, one * 5 + one / 2);
+    for seed in 0..20 {
+        history.push(make(seed));
+    }
+    assert_eq!(history.undo_len(), 5, "メモリ上限で古い履歴が捨てられること");
+    assert!(history.approx_bytes() <= one * 5 + one / 2);
+
+    // Undo / Redo を往復しても合計量の計算が崩れないこと
+    let mut current = make(99);
+    for _ in 0..3 {
+        current = history.undo(current).unwrap();
+    }
+    for _ in 0..3 {
+        current = history.redo(current).unwrap();
+    }
+    assert_eq!(current, make(99));
+    assert_eq!(history.undo_len(), 5);
+
+    // 上限より大きい 1 件でも、直前の 1 件は必ず残すこと
+    let mut tiny: History<Fills> = History::with_limits(100, 1);
+    tiny.push(make(1));
+    tiny.push(make(2));
+    assert_eq!(tiny.undo_len(), 1);
+    history.clear();
+    assert_eq!(history.approx_bytes(), 0);
+}

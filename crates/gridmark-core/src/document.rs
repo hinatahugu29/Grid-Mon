@@ -307,6 +307,21 @@ impl Document {
         }
     }
 
+    /// 編集中の塗りだけを `fills` に差し替えた複製を作る（塗りを二重に複製しない）。
+    /// 高密度では塗りの複製が重いため、ストローク前の状態を履歴に積むときに使う。
+    pub fn clone_with_fills(&self, fills: Fills) -> Self {
+        Self {
+            app: self.app.clone(),
+            version: self.version,
+            grid: self.grid.clone(),
+            background: self.background,
+            symmetry: self.symmetry,
+            fills,
+            layers: self.layers.clone(),
+            active_layer: self.active_layer,
+        }
+    }
+
     /// 編集するレイヤーを切り替える。
     pub fn select_layer(&mut self, index: usize) -> bool {
         self.ensure_layers();
@@ -497,39 +512,96 @@ impl Document {
     }
 }
 
-/// Undo / Redo 履歴管理（既定は塗り状態のみ、アプリでは文書全体のスナップショットを保持）。
-#[derive(Debug, Clone)]
-pub struct History<T = Fills> {
-    undo_stack: VecDeque<T>,
-    redo_stack: Vec<T>,
-    max_entries: usize,
+/// 履歴に積む状態のおおよそのメモリ量（バイト）。履歴のメモリ上限の判定に使う。
+pub trait ApproxSize {
+    fn approx_size(&self) -> usize;
 }
 
-impl<T: PartialEq> Default for History<T> {
+/// HashMap 1 要素あたりの管理領域の目安（String 2 つ分のヘッダ＋ハッシュ表の空き）。
+const FILL_ENTRY_OVERHEAD: usize = 64;
+
+impl ApproxSize for Fills {
+    fn approx_size(&self) -> usize {
+        self.iter()
+            .map(|(k, v)| k.len() + v.len() + FILL_ENTRY_OVERHEAD)
+            .sum::<usize>()
+            + 48
+    }
+}
+
+impl ApproxSize for Document {
+    fn approx_size(&self) -> usize {
+        std::mem::size_of::<Document>()
+            + self.fills.approx_size()
+            + self
+                .layers
+                .iter()
+                .map(|l| l.name.len() + l.fills.approx_size())
+                .sum::<usize>()
+    }
+}
+
+/// Undo / Redo 履歴管理（既定は塗り状態のみ、アプリでは文書全体のスナップショットを保持）。
+///
+/// 件数（`max_entries`）に加えて、積んだ状態の合計メモリ量（`max_bytes`）でも上限を設ける。
+/// 高解像度・複数レイヤーで全面を塗った文書でも、メモリを使い過ぎないようにするため。
+/// 上限を超えたら古いものから捨てる（直前の 1 件は必ず残す）。
+#[derive(Debug, Clone)]
+pub struct History<T = Fills> {
+    undo_stack: VecDeque<(T, usize)>,
+    redo_stack: Vec<(T, usize)>,
+    max_entries: usize,
+    max_bytes: usize,
+    total_bytes: usize,
+}
+
+/// 履歴のメモリ上限の既定値（128 MiB。密度 256 を全面に塗った文書でも 20 回以上戻せる）。
+pub const DEFAULT_HISTORY_BYTES: usize = 128 * 1024 * 1024;
+
+impl<T: PartialEq + ApproxSize> Default for History<T> {
     fn default() -> Self {
         Self::new(100)
     }
 }
 
-impl<T: PartialEq> History<T> {
+impl<T: PartialEq + ApproxSize> History<T> {
     pub fn new(max_entries: usize) -> Self {
+        Self::with_limits(max_entries, DEFAULT_HISTORY_BYTES)
+    }
+
+    pub fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
         Self {
             undo_stack: VecDeque::new(),
             redo_stack: Vec::new(),
             max_entries: max_entries.max(1),
+            max_bytes,
+            total_bytes: 0,
         }
     }
 
     /// 変更前のスナップショットを積む（直前と同一なら無視）。
     pub fn push(&mut self, snapshot: T) {
-        if self.undo_stack.back() == Some(&snapshot) {
+        if self.undo_stack.back().map(|(s, _)| s) == Some(&snapshot) {
             return;
         }
-        if self.undo_stack.len() >= self.max_entries {
-            self.undo_stack.pop_front();
+        for (_, size) in self.redo_stack.drain(..) {
+            self.total_bytes -= size;
         }
-        self.undo_stack.push_back(snapshot);
-        self.redo_stack.clear();
+        let size = snapshot.approx_size();
+        self.total_bytes += size;
+        self.undo_stack.push_back((snapshot, size));
+        self.trim();
+    }
+
+    /// 件数・メモリ量の上限を超えた分を古いものから捨てる。
+    fn trim(&mut self) {
+        while self.undo_stack.len() > 1
+            && (self.undo_stack.len() > self.max_entries || self.total_bytes > self.max_bytes)
+        {
+            if let Some((_, size)) = self.undo_stack.pop_front() {
+                self.total_bytes -= size;
+            }
+        }
     }
 
     pub fn can_undo(&self) -> bool {
@@ -540,23 +612,41 @@ impl<T: PartialEq> History<T> {
         !self.redo_stack.is_empty()
     }
 
+    /// 元に戻せる回数。
+    pub fn undo_len(&self) -> usize {
+        self.undo_stack.len()
+    }
+
+    /// 履歴が使っているおおよそのメモリ量（バイト）。
+    pub fn approx_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
     /// Undo を実行し、復元すべき状態を返す。
     pub fn undo(&mut self, current: T) -> Option<T> {
-        let prev = self.undo_stack.pop_back()?;
-        self.redo_stack.push(current);
+        let (prev, prev_size) = self.undo_stack.pop_back()?;
+        self.total_bytes -= prev_size;
+        let size = current.approx_size();
+        self.total_bytes += size;
+        self.redo_stack.push((current, size));
         Some(prev)
     }
 
     /// Redo を実行し、復元すべき状態を返す。
     pub fn redo(&mut self, current: T) -> Option<T> {
-        let next = self.redo_stack.pop()?;
-        self.undo_stack.push_back(current);
+        let (next, next_size) = self.redo_stack.pop()?;
+        self.total_bytes -= next_size;
+        let size = current.approx_size();
+        self.total_bytes += size;
+        self.undo_stack.push_back((current, size));
+        self.trim();
         Some(next)
     }
 
     pub fn clear(&mut self) {
         self.undo_stack.clear();
         self.redo_stack.clear();
+        self.total_bytes = 0;
     }
 }
 

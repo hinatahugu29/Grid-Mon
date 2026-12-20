@@ -4,6 +4,8 @@ use eframe::egui::{
     self, Color32, CursorIcon, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Vec2,
 };
 use gridmark_core::brush::{brush_cells, brush_radius, connected_region};
+
+use crate::render_cache::FillRenderCache;
 use gridmark_core::document::{Background, Document, Fills, Symmetry, flood_fill, symmetry_points};
 use gridmark_core::geometry::{CellRenderMesh, Point, SpatialIndex, parse_hex_color};
 use gridmark_core::grids::Cell;
@@ -129,6 +131,9 @@ pub struct CanvasState<'a> {
     pub selection: &'a mut Vec<usize>,
     pub select_drag: &'a mut Option<SelectDrag>,
     pub underlay: Option<UnderlayView>,
+    /// 塗りの描画キャッシュと、文書のリビジョン（変更回数）。
+    pub fill_cache: &'a mut FillRenderCache,
+    pub render_rev: u64,
 }
 
 /// キャンバスを描画し、ズーム・パン・スポイト・クリック／ドラッグ補間塗りを処理する。
@@ -183,8 +188,23 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
     // 2. パン操作（中ボタンドラッグ または Space + 左ドラッグ）
     let space_held = ui.input(|i| i.key_down(egui::Key::Space));
     let middle_down = ui.input(|i| i.pointer.button_down(PointerButton::Middle));
-    let primary_down = ui.input(|i| i.pointer.primary_down());
-    let secondary_down = ui.input(|i| i.pointer.secondary_down());
+    // 押して離すまでが 1 フレームに収まった素早いクリックも取りこぼさないよう、
+    // このフレーム中に押されたボタンも「押している」とみなす（離した判定は次のフレームで行う）
+    let (primary_down, secondary_down, quick_click) = ui.input(|i| {
+        let primary_pressed = i.pointer.button_pressed(PointerButton::Primary);
+        let secondary_pressed = i.pointer.button_pressed(PointerButton::Secondary);
+        let quick = (primary_pressed && !i.pointer.primary_down())
+            || (secondary_pressed && !i.pointer.secondary_down());
+        (
+            i.pointer.primary_down() || primary_pressed,
+            i.pointer.secondary_down() || secondary_pressed,
+            quick,
+        )
+    });
+    if quick_click {
+        // 離した判定（ストロークの終了）を行うため、次のフレームを必ず描く
+        ui.ctx().request_repaint();
+    }
 
     let is_panning =
         (response.hovered() || response.dragged()) && (middle_down || (space_held && primary_down));
@@ -517,21 +537,17 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
     }
 
     // 5-2. 塗り済みセルを単一メッシュで GPU へ一括投入
-    // 表示中の全レイヤーを重ねた塗りを描く
-    let visible_fills = state.doc.visible_fills();
-    let mut fill_mesh = Mesh::default();
-    for (cell, mesh) in state.cells.iter().zip(state.meshes.iter()) {
-        let Some(hex) = visible_fills.get(&cell.id) else {
-            continue;
-        };
-        let Some([r, g, b, a]) = parse_hex_color(hex) else {
-            continue;
-        };
-        let color = Color32::from_rgba_unmultiplied(r, g, b, a);
-        append_cell_mesh(&mut fill_mesh, mesh, color, to_screen);
+    // 表示中の全レイヤーを重ねた塗りを描く。塗りが変わらない限りメッシュを使い回す。
+    if result.modified {
+        // このフレームで塗りが変わった（リビジョンの更新は次のフレームになる）
+        state.fill_cache.invalidate();
     }
+    state
+        .fill_cache
+        .ensure(state.render_rev, state.doc, state.cells, state.meshes);
+    let fill_mesh = state.fill_cache.placed_mesh(canvas_rect, None);
     if !fill_mesh.is_empty() {
-        canvas_painter.add(Shape::mesh(fill_mesh));
+        canvas_painter.add(Shape::Mesh(fill_mesh));
     }
 
     // 5-3. ホバープレビュー（パン中・ドラッグ中でないとき、選択ツール以外）

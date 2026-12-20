@@ -4,6 +4,7 @@ use std::f64::consts::PI;
 
 use serde::{Deserialize, Serialize};
 
+use crate::arrangement::Construction;
 use crate::geometry::{BoundingBox, Point, clip_polygon_to_rect};
 use crate::{CANVAS_CENTER, CANVAS_SIZE, DRAW_MAX, DRAW_MIN, DRAW_SIZE};
 
@@ -19,10 +20,28 @@ pub enum GridType {
     Iso,
     Diamond,
     CircleInSquare,
+    /// レンガ積み（2:1 の長方形を半分ずつずらす）。
+    Brick,
+    /// 八角形＋小さな正方形（切頂四角形タイル）。
+    Octagon,
+    /// 六角形＋三角形（カゴメ格子）。
+    Trihex,
+    /// 中心から放射状に伸びる線（サンバースト）。
+    Sunburst,
+    /// 入れ子の正方形＋対角線・中心線。
+    Nested,
+    /// 隣の中心を通る円を四角格子に並べた重なり円。
+    Overlap,
+    /// フラワー・オブ・ライフ（三角格子に並べた重なり円）。
+    Flower,
+    /// ロゼット（中心のまわりに花びら状の円を並べ、外周円で囲む）。
+    Rosette,
+    /// 三つの同心円の組を重ねたベン図形。
+    Rings,
 }
 
 impl GridType {
-    pub const ALL: [GridType; 8] = [
+    pub const ALL: [GridType; 17] = [
         GridType::Square,
         GridType::Diag,
         GridType::Tri,
@@ -31,7 +50,50 @@ impl GridType {
         GridType::Iso,
         GridType::Diamond,
         GridType::CircleInSquare,
+        GridType::Brick,
+        GridType::Octagon,
+        GridType::Trihex,
+        GridType::Sunburst,
+        GridType::Nested,
+        GridType::Overlap,
+        GridType::Flower,
+        GridType::Rosette,
+        GridType::Rings,
     ];
+
+    /// 選べる密度の上限。
+    ///
+    /// セル数がおおむね 7 万以下、グリッドの作り直しが 0.4 秒程度に収まるよう種類ごとに決めている
+    /// （1 マスを細かく割るグリッドほど低い）。作図線（円など）で切り分けるグリッドは
+    /// 生成に時間がかかり、領域も小さくなり過ぎるため、さらに低く抑える。
+    pub fn max_density(self) -> u32 {
+        match self {
+            GridType::Square | GridType::Hex | GridType::Polar | GridType::Brick => {
+                GridParams::MAX_DENSITY
+            }
+            GridType::Diamond | GridType::Octagon => 192,
+            GridType::Tri | GridType::Iso => 160,
+            GridType::Diag => 128,
+            GridType::CircleInSquare => 112,
+            GridType::Trihex | GridType::Sunburst | GridType::Nested => 96,
+            GridType::Overlap | GridType::Flower | GridType::Rosette => 48,
+            GridType::Rings => 32,
+        }
+    }
+
+    /// 円や斜線で切り分ける、四角格子に乗らないグリッドか（文字の図の既定の大きさなどに使う）。
+    pub fn is_construction(self) -> bool {
+        matches!(
+            self,
+            GridType::Trihex
+                | GridType::Sunburst
+                | GridType::Nested
+                | GridType::Overlap
+                | GridType::Flower
+                | GridType::Rosette
+                | GridType::Rings
+        )
+    }
 
     pub fn id_prefix(self) -> &'static str {
         match self {
@@ -43,6 +105,15 @@ impl GridType {
             GridType::Iso => "i",
             GridType::Diamond => "m",
             GridType::CircleInSquare => "c",
+            GridType::Brick => "b",
+            GridType::Octagon => "o",
+            GridType::Trihex => "x",
+            GridType::Sunburst => "u",
+            GridType::Nested => "n",
+            GridType::Overlap => "v",
+            GridType::Flower => "f",
+            GridType::Rosette => "e",
+            GridType::Rings => "g",
         }
     }
 }
@@ -66,10 +137,15 @@ impl Default for GridParams {
 
 impl GridParams {
     pub const MIN_DENSITY: u32 = 3;
-    pub const MAX_DENSITY: u32 = 96;
+    pub const MAX_DENSITY: u32 = 256;
+
+    /// このグリッド種別で選べる密度の上限。
+    pub fn max_density(&self) -> u32 {
+        self.grid_type.max_density()
+    }
 
     pub fn clamped_density(&self) -> u32 {
-        self.density.clamp(Self::MIN_DENSITY, Self::MAX_DENSITY)
+        self.density.clamp(Self::MIN_DENSITY, self.max_density())
     }
 }
 
@@ -92,6 +168,15 @@ pub fn generate_cells(params: &GridParams) -> Vec<Cell> {
         GridType::Iso => generate_iso(density),
         GridType::Diamond => generate_diamond(density),
         GridType::CircleInSquare => generate_circle_in_square(density),
+        GridType::Brick => generate_brick(density),
+        GridType::Octagon => generate_octagon(density),
+        GridType::Trihex => generate_trihex(density),
+        GridType::Sunburst => generate_sunburst(density),
+        GridType::Nested => generate_nested(density),
+        GridType::Overlap => generate_overlap(density),
+        GridType::Flower => generate_flower(density),
+        GridType::Rosette => generate_rosette(density),
+        GridType::Rings => generate_rings(density),
     }
 }
 
@@ -493,4 +578,227 @@ fn generate_circle_in_square(n: u32) -> Vec<Cell> {
         }
     }
     cells
+}
+
+/// 描画領域でクリップして、3 頂点以上残ればセルとして加える。
+fn push_clipped(cells: &mut Vec<Cell>, id: String, raw: &[Point]) {
+    let clipped = clip_polygon_to_rect(raw, DRAW_MIN, DRAW_MIN, DRAW_MAX, DRAW_MAX);
+    if clipped.len() >= 3 && crate::geometry::polygon_area(&clipped) > 1e-6 {
+        cells.push(Cell {
+            id,
+            points: clipped,
+        });
+    }
+}
+
+/// 9. レンガ積み: n 段、1 個は 2:1。段ごとに半個ずらし、中心で左右対称にする。
+///
+/// 上下の段と辺を共有できるよう、上辺・下辺の中点にも頂点を置く（バケツ塗りの隣接判定用）。
+fn generate_brick(n: u32) -> Vec<Cell> {
+    let h = DRAW_SIZE / n as f64;
+    let w = h * 2.0;
+    let k_range = (DRAW_SIZE / w).ceil() as i32 + 2;
+    let mut cells = Vec::new();
+    for r in 0..n as i32 {
+        let y0 = DRAW_MIN + r as f64 * h;
+        let y1 = y0 + h;
+        let offset = if r % 2 == 0 { 0.0 } else { w * 0.5 };
+        for k in -k_range..=k_range {
+            let x0 = CANVAS_CENTER + k as f64 * w - offset;
+            let x1 = x0 + w;
+            if x1 <= DRAW_MIN || x0 >= DRAW_MAX {
+                continue;
+            }
+            let xm = (x0 + x1) * 0.5;
+            let raw = [[x0, y0], [xm, y0], [x1, y0], [x1, y1], [xm, y1], [x0, y1]];
+            push_clipped(&mut cells, format!("b-{r}-{k}"), &raw);
+        }
+    }
+    cells
+}
+
+/// 10. 八角形＋正方形（切頂四角形タイル）: n x n の八角形と、その隙間の 45° 回転した小さな正方形。
+fn generate_octagon(n: u32) -> Vec<Cell> {
+    let a = DRAW_SIZE / n as f64;
+    let t = a / (2.0 + 2.0_f64.sqrt());
+    let mut cells = Vec::with_capacity((n * n + (n + 1) * (n + 1)) as usize);
+    for r in 0..n {
+        let y0 = DRAW_MIN + r as f64 * a;
+        let y1 = y0 + a;
+        for c in 0..n {
+            let x0 = DRAW_MIN + c as f64 * a;
+            let x1 = x0 + a;
+            cells.push(Cell {
+                id: format!("o-{r}-{c}"),
+                points: vec![
+                    [x0 + t, y0],
+                    [x1 - t, y0],
+                    [x1, y0 + t],
+                    [x1, y1 - t],
+                    [x1 - t, y1],
+                    [x0 + t, y1],
+                    [x0, y1 - t],
+                    [x0, y0 + t],
+                ],
+            });
+        }
+    }
+    for r in 0..=n {
+        let cy = DRAW_MIN + r as f64 * a;
+        for c in 0..=n {
+            let cx = DRAW_MIN + c as f64 * a;
+            let raw = [[cx, cy - t], [cx + t, cy], [cx, cy + t], [cx - t, cy]];
+            push_clipped(&mut cells, format!("o-q-{r}-{c}"), &raw);
+        }
+    }
+    cells
+}
+
+/// 11. 六角形＋三角形（カゴメ格子）: 3 方向の平行線を、3 本が 1 点で交わらないようにずらして引く。
+///
+/// 中心に六角形が来るよう、どの方向も中心から半間隔ずらす。
+fn generate_trihex(n: u32) -> Vec<Cell> {
+    let d = DRAW_SIZE / n as f64;
+    let range = ((DRAW_SIZE * 0.75) / d).ceil() as i32 + 1;
+    let mut con = Construction::new();
+    for dir in 0..3 {
+        let theta = dir as f64 * 2.0 * PI / 3.0;
+        let normal = [-theta.sin(), theta.cos()];
+        for k in -range..=range {
+            let dist = k as f64 * d + d * 0.5;
+            let p = [
+                CANVAS_CENTER + normal[0] * dist,
+                CANVAS_CENTER + normal[1] * dist,
+            ];
+            con.line(p, theta);
+        }
+    }
+    con.into_cells("x")
+}
+
+/// 12. サンバースト: 中心を通る n 本の直線で 2n 個の扇形に分ける（12 時方向が境界）。
+fn generate_sunburst(n: u32) -> Vec<Cell> {
+    let mut con = Construction::new();
+    for k in 0..n {
+        con.line(
+            [CANVAS_CENTER, CANVAS_CENTER],
+            -PI * 0.5 + PI * k as f64 / n as f64,
+        );
+    }
+    con.into_cells("u")
+}
+
+/// 13. 入れ子の正方形: n 重の正方形に、2 本の対角線と縦横の中心線を重ねる。
+fn generate_nested(n: u32) -> Vec<Cell> {
+    let mut con = Construction::new();
+    let half = DRAW_SIZE * 0.5;
+    for k in 1..n {
+        let s = half * k as f64 / n as f64;
+        let (x0, y0, x1, y1) = (
+            CANVAS_CENTER - s,
+            CANVAS_CENTER - s,
+            CANVAS_CENTER + s,
+            CANVAS_CENTER + s,
+        );
+        con.segment([x0, y0], [x1, y0]);
+        con.segment([x1, y0], [x1, y1]);
+        con.segment([x1, y1], [x0, y1]);
+        con.segment([x0, y1], [x0, y0]);
+    }
+    let c = [CANVAS_CENTER, CANVAS_CENTER];
+    for angle in [0.0, PI * 0.25, PI * 0.5, PI * 0.75] {
+        con.line(c, angle);
+    }
+    con.into_cells("n")
+}
+
+/// 円 1 周の分割数。交点が頂点に乗りやすいよう 24 の倍数にする。
+fn circle_segments(radius: f64) -> usize {
+    if radius > 200.0 { 96 } else { 48 }
+}
+
+/// 14. 重なり円: 四角格子の各点に、隣の点を通る半径の円を置く（n x n マス）。
+fn generate_overlap(n: u32) -> Vec<Cell> {
+    let a = DRAW_SIZE / n as f64;
+    let segs = circle_segments(a);
+    let mut con = Construction::new();
+    for r in 0..=n {
+        for c in 0..=n {
+            con.circle(
+                [DRAW_MIN + c as f64 * a, DRAW_MIN + r as f64 * a],
+                a,
+                segs,
+                0.0,
+            );
+        }
+    }
+    con.into_cells("v")
+}
+
+/// 15. フラワー・オブ・ライフ: 三角格子の各点に、隣の点を通る半径の円を置く（中心に 1 つ）。
+fn generate_flower(n: u32) -> Vec<Cell> {
+    let a = DRAW_SIZE / n as f64;
+    let row_h = a * 3.0_f64.sqrt() * 0.5;
+    let segs = circle_segments(a);
+    let rows = ((DRAW_SIZE * 0.5 + a) / row_h).ceil() as i32;
+    let cols = ((DRAW_SIZE * 0.5 + a) / a).ceil() as i32 + rows;
+    let mut con = Construction::new();
+    for j in -rows..=rows {
+        for i in -cols..=cols {
+            let cx = CANVAS_CENTER + i as f64 * a + j as f64 * a * 0.5;
+            let cy = CANVAS_CENTER + j as f64 * row_h;
+            // 描画領域に掛からない円は省く
+            if cx + a < DRAW_MIN || cx - a > DRAW_MAX || cy + a < DRAW_MIN || cy - a > DRAW_MAX {
+                continue;
+            }
+            con.circle([cx, cy], a, segs, 0.0);
+        }
+    }
+    con.into_cells("f")
+}
+
+/// 16. ロゼット: 中心の円のまわりに n 枚の花びら円を並べ、外周円で囲む。
+///
+/// 外周円の外側は、四隅へ伸ばした対角線で 4 つに分ける。
+fn generate_rosette(n: u32) -> Vec<Cell> {
+    let r = DRAW_SIZE * 0.25;
+    let c = [CANVAS_CENTER, CANVAS_CENTER];
+    // 花びらの向きに頂点が来るよう、分割数を n の倍数にそろえる
+    let segs = (n as usize) * 96_usize.div_ceil(n as usize);
+    let top = -PI * 0.5;
+    let mut con = Construction::new();
+    con.circle(c, r, segs, top);
+    con.circle(c, r * 2.0, segs, top);
+    for k in 0..n {
+        let a = top + 2.0 * PI * k as f64 / n as f64;
+        let center = [c[0] + r * a.cos(), c[1] + r * a.sin()];
+        con.circle(center, r, segs, a);
+    }
+    for k in 0..4 {
+        let a = PI * 0.25 + PI * 0.5 * k as f64;
+        let (s, co) = a.sin_cos();
+        con.segment(
+            [c[0] + 2.0 * r * co, c[1] + 2.0 * r * s],
+            [c[0] + DRAW_SIZE * co, c[1] + DRAW_SIZE * s],
+        );
+    }
+    con.into_cells("e")
+}
+
+/// 17. 三つの輪: 正三角形の頂点を中心とする同心円（n 重）を 3 組重ねる。
+///
+/// 外側の円は他の 2 組の中心を通る（ベン図の形）。
+fn generate_rings(n: u32) -> Vec<Cell> {
+    let rho = DRAW_SIZE * 0.5 / (1.0 + 3.0_f64.sqrt()) * 0.98;
+    let big = rho * 3.0_f64.sqrt();
+    let mut con = Construction::new();
+    for k in 0..3 {
+        let a = -PI * 0.5 + 2.0 * PI * k as f64 / 3.0;
+        let center = [CANVAS_CENTER + rho * a.cos(), CANVAS_CENTER + rho * a.sin()];
+        for m in 1..=n {
+            let radius = big * m as f64 / n as f64;
+            con.circle(center, radius, circle_segments(radius), a);
+        }
+    }
+    con.into_cells("g")
 }

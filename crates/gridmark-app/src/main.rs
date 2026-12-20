@@ -10,6 +10,7 @@ mod i18n;
 mod panel;
 mod preview_window;
 mod recipe_window;
+mod render_cache;
 mod settings;
 mod snapshots;
 mod underlay;

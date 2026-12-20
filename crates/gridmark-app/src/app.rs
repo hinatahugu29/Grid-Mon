@@ -36,6 +36,7 @@ use crate::generator_window::{GeneratorWindow, show_generator_window};
 use crate::i18n;
 use crate::panel::{PALETTE_PRESETS, PanelState, show_panel};
 use crate::preview_window::{ExportPreviewCache, PreviewWindow, show_preview_window};
+use crate::render_cache::FillRenderCache;
 use crate::recipe_window::{CHAT_PROMPT, RecipeAction, RecipeWindow, show_recipe_window};
 use crate::settings::AppSettings;
 use crate::snapshots::{MAX_SNAPSHOTS, Snapshot, SnapshotAction, show_snapshots_window};
@@ -91,6 +92,10 @@ impl GridCache {
 pub struct GridMarkApp {
     doc: Document,
     cache: GridCache,
+    /// 文書のリビジョン（変更のたびに増える。描画キャッシュの作り直し判定に使う）。
+    doc_rev: u64,
+    fill_cache: FillRenderCache,
+    density_drag: Option<u32>,
     /// 文書全体（グリッド・対称・背景・塗り）のスナップショット履歴。
     history: History<Document>,
     /// 密度変更の連続操作中に、劣化なく写し直すための基準スナップショット。
@@ -136,6 +141,8 @@ pub struct GridMarkApp {
     current_path: Option<PathBuf>,
     watch_current_file: bool,
     last_file_mtime: Option<SystemTime>,
+    /// 未保存の編集があるときに検出した外部変更（確認ダイアログで適用するか選ぶ）。
+    external_change: Option<Document>,
     last_watch_check: Instant,
     dirty: bool,
     autosave_pending: bool,
@@ -170,6 +177,9 @@ impl GridMarkApp {
         Self {
             doc,
             cache,
+            doc_rev: 0,
+            density_drag: None,
+            fill_cache: FillRenderCache::default(),
             history: History::default(),
             density_session: None,
             carry_over_on_grid_switch: false,
@@ -205,6 +215,7 @@ impl GridMarkApp {
             current_path: None,
             watch_current_file: true,
             last_file_mtime: None,
+            external_change: None,
             last_watch_check: Instant::now(),
             dirty: false,
             autosave_pending: false,
@@ -217,6 +228,7 @@ impl GridMarkApp {
     }
 
     fn mark_dirty(&mut self) {
+        self.doc_rev = self.doc_rev.wrapping_add(1);
         self.dirty = true;
         self.autosave_pending = true;
         self.last_edit_time = Some(Instant::now());
@@ -456,7 +468,7 @@ impl GridMarkApp {
     fn adjust_density(&mut self, delta: i32) {
         let next = (self.doc.grid.density as i32 + delta).clamp(
             GridParams::MIN_DENSITY as i32,
-            GridParams::MAX_DENSITY as i32,
+            self.doc.grid.max_density() as i32,
         ) as u32;
         if next != self.doc.grid.density {
             let prev = self.doc.clone();
@@ -502,6 +514,7 @@ impl GridMarkApp {
         match action {
             PendingAction::NewDocument => {
                 self.doc = Document::default();
+                self.doc_rev = self.doc_rev.wrapping_add(1);
                 self.cache.ensure_up_to_date(&self.doc.grid);
                 self.history.clear();
                 self.density_session = None;
@@ -513,6 +526,7 @@ impl GridMarkApp {
             }
             PendingAction::LoadSample => {
                 self.doc = sample_document();
+                self.doc_rev = self.doc_rev.wrapping_add(1);
                 self.cache.ensure_up_to_date(&self.doc.grid);
                 self.history.clear();
                 self.density_session = None;
@@ -545,11 +559,13 @@ impl GridMarkApp {
         match Document::load_from_file(&path) {
             Ok(loaded) => {
                 self.doc = loaded;
+                self.doc_rev = self.doc_rev.wrapping_add(1);
                 self.cache.ensure_up_to_date(&self.doc.grid);
                 self.history.clear();
                 self.density_session = None;
                 self.view.reset();
                 self.current_path = Some(path.clone());
+                self.external_change = None;
                 self.last_file_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
                 self.dirty = false;
                 self.flush_autosave_now();
@@ -752,21 +768,71 @@ impl GridMarkApp {
         if self.last_file_mtime == Some(mtime) {
             return;
         }
-        self.last_file_mtime = Some(mtime);
-        if let Ok(loaded) = Document::load_from_file(&path)
-            && loaded != self.doc
+        // 描いている最中は読み込まない（次の確認で改めて検出する）
+        if self.stroke_snapshot.is_some() || self.shape_start.is_some() || self.select_drag.is_some()
         {
-            let prev = std::mem::replace(&mut self.doc, loaded);
-            self.history.push(prev);
-            self.cache.ensure_up_to_date(&self.doc.grid);
-            self.density_session = None;
-            self.selection.clear();
-            self.select_drag = None;
-            self.dirty = false;
-            self.flush_autosave_now();
-            self.status_message =
-                Some("外部で更新されたファイルを再読み込みしました（元に戻す可）".to_string());
+            return;
         }
+        let Ok(loaded) = Document::load_from_file(&path) else {
+            // 書き込み途中などで読めないときは、次の確認で読み直す
+            return;
+        };
+        self.last_file_mtime = Some(mtime);
+        if loaded == self.doc {
+            self.external_change = None;
+            return;
+        }
+        if self.dirty {
+            // 未保存の編集を黙って置き換えないよう、確認ダイアログに回す
+            self.external_change = Some(loaded);
+            self.status_message =
+                Some("外部でファイルが更新されました（未保存の編集があります）".to_string());
+        } else {
+            self.apply_external_change(loaded);
+        }
+    }
+
+    /// 外部で更新された内容を、元に戻せる形で取り込む。
+    fn apply_external_change(&mut self, loaded: Document) {
+        let prev = std::mem::replace(&mut self.doc, loaded);
+        self.doc_rev = self.doc_rev.wrapping_add(1);
+        self.history.push(prev);
+        self.cache.ensure_up_to_date(&self.doc.grid);
+        self.density_session = None;
+        self.selection.clear();
+        self.select_drag = None;
+        self.dirty = false;
+        self.external_change = None;
+        self.flush_autosave_now();
+        self.status_message =
+            Some("外部で更新されたファイルを再読み込みしました（元に戻す可）".to_string());
+    }
+
+    fn show_external_change_dialog(&mut self, ctx: &egui::Context) {
+        if self.external_change.is_none() || self.pending_action.is_some() {
+            return;
+        }
+        egui::Window::new(i18n::DIALOG_EXTERNAL_TITLE)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(i18n::DIALOG_EXTERNAL_BODY);
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button(i18n::BTN_EXTERNAL_LOAD).clicked()
+                        && let Some(loaded) = self.external_change.take()
+                    {
+                        self.apply_external_change(loaded);
+                    }
+                    if ui.button(i18n::BTN_EXTERNAL_KEEP).clicked() {
+                        self.external_change = None;
+                        self.status_message = Some(
+                            "今の編集を残しました（保存するとファイルを上書きします）".to_string(),
+                        );
+                    }
+                });
+            });
     }
 
     /// ウィンドウへドラッグ＆ドロップされたファイル（JSON・レシピ・画像）を処理する。
@@ -892,6 +958,7 @@ impl GridMarkApp {
                 self.current_path = Some(path.clone());
                 self.last_file_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
                 self.dirty = false;
+                self.external_change = None;
                 self.flush_autosave_now();
                 self.settings.push_recent_file(&path);
                 self.settings.save();
@@ -1577,32 +1644,37 @@ impl eframe::App for GridMarkApp {
         });
 
         // 右側操作パネル
-        let filled_in_current = self
-            .cache
-            .cells
-            .iter()
-            .filter(|c| self.doc.fills.contains_key(&c.id))
-            .count();
-        let used_colors = self.doc.used_colors_in_grid(&self.cache.cells);
+        self.fill_cache.ensure(
+            self.doc_rev,
+            &self.doc,
+            &self.cache.cells,
+            &self.cache.meshes,
+        );
+        let filled_in_current = self.fill_cache.filled_in_active;
+        let used_colors = self.fill_cache.used_colors.clone();
 
         let prev_grid = self.doc.grid.clone();
         let prev_symmetry = self.doc.symmetry;
         let prev_background = self.doc.background;
         let finish_preview_tex = self.export_preview_cache.texture_id(
             &ctx,
+            self.doc_rev,
             &self.doc,
             &self.cache.cells,
             &self.export_opts,
         );
 
         let panel_actions = egui::Panel::right("control_panel")
-            .resizable(false)
-            .exact_size(270.0)
+            .resizable(true)
+            .default_size(296.0)
+            .min_size(260.0)
+            .max_size(460.0)
             .show(ui, |ui| {
                 let mut panel_state = PanelState {
                     doc: &mut self.doc,
+                    density_drag: &mut self.density_drag,
+                    fill_cache: &mut self.fill_cache,
                     cells: &self.cache.cells,
-                    meshes: &self.cache.meshes,
                     active_color_rgb: &mut self.active_color_rgb,
                     palette_preset_idx: &mut self.palette_preset_idx,
                     custom_palettes: &self.settings.custom_palettes,
@@ -1812,6 +1884,8 @@ impl eframe::App for GridMarkApp {
                     active_color_hex: &active_hex,
                     tool: self.tool,
                     show_grid_lines: self.show_grid_lines,
+                    fill_cache: &mut self.fill_cache,
+                    render_rev: self.doc_rev,
                     stroke_snapshot: &mut self.stroke_snapshot,
                     stroke_changed: &mut self.stroke_changed,
                     last_paint_pos: &mut self.last_paint_pos,
@@ -1846,9 +1920,7 @@ impl eframe::App for GridMarkApp {
             if let Some(snapshot) = self.stroke_snapshot.take()
                 && self.stroke_changed
             {
-                let mut prev = self.doc.clone();
-                prev.fills = snapshot;
-                self.history.push(prev);
+                self.history.push(self.doc.clone_with_fills(snapshot));
                 let painted = matches!(
                     self.tool,
                     PaintTool::Brush
@@ -1946,6 +2018,7 @@ impl eframe::App for GridMarkApp {
         if self.preview_window.open {
             let tex = self.export_preview_cache.texture_id(
                 &ctx,
+                self.doc_rev,
                 &self.doc,
                 &self.cache.cells,
                 &self.export_opts,
@@ -1953,6 +2026,7 @@ impl eframe::App for GridMarkApp {
             show_preview_window(&ctx, &mut self.preview_window, tex);
         }
         self.show_unsaved_dialog(&ctx);
+        self.show_external_change_dialog(&ctx);
         self.show_shortcuts_dialog(&ctx);
     }
 }

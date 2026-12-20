@@ -1,5 +1,6 @@
 //! Grid-Mon コアライブラリ（GUI非依存）。
 
+pub mod arrangement;
 pub mod brush;
 pub mod color;
 pub mod document;
