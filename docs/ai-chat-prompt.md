@@ -123,6 +123,9 @@ Grid-Mon は、四角・六角形・放射などのグリッドのマスを塗�
 | `select_layer` | `index` | 描くレイヤーを選ぶ（0 が一番下） |
 | `layer_visible` | `index`、`visible` | レイヤーの表示を切り替える |
 | `export` | `corner`、`corner_style`、`corner_target`、`gap`、`trim`、`padding`、`merge_same_color`、`layer_groups` | 書き出し・角丸設定を変える |
+| `add_guide` | `kind`（`circle` / `rect` / `line` / `polygon`）、座標、`symmetry` | 任意の作図ガイドを追加して交差領域を塗れるセルにする（トップレベルの `guides` / `guides_only` も可） |
+| `clear_guides` | — | 作図ガイドをすべて削除する |
+| `guides_only` | `value`（true / false） | true でガイドのみで分割する（Logo Grid モード） |
 
 `region` は `[x0, y0, x1, y1]`（0〜1 の割合）です。
 

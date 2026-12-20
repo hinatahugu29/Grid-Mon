@@ -184,6 +184,8 @@ fn tool_list() -> Value {
                 "background": {"type": "string", "enum": backgrounds},
                 "color": {"type": "string", "description": "最初の描画色 #rrggbb"},
                 "export": {"type": "object", "description": "書き出し設定（corner, corner_style, corner_target, gap, trim, padding, merge_same_color, layer_groups）"},
+                "guides": {"type": "array", "items": {"type": "object"}, "description": "作図ガイド図形（kind: circle/rect/line/polygon、0〜1 座標）。交差領域がそのまま塗れるセルになる"},
+                "guides_only": {"type": "boolean", "description": "true にするとベースグリッドを使わず作図ガイドだけで分割する（Logo Grid モード）"},
                 "preview": {"type": "boolean", "description": "true ならプレビュー画像も返す"}
             }, "required": ["ops"]}
         },

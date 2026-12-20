@@ -121,6 +121,9 @@ Grid-Mon は、幾何学的なグリッドのマスを塗ってロゴやマー�
 | `select_layer` | `index` | 編集するレイヤーを選ぶ（0 が一番下） |
 | `layer_visible` | `index`、`visible` | レイヤーの表示を切り替える（非表示は書き出されない） |
 | `export` | `corner`、`corner_style`、`corner_target`、`gap`、`trim`、`padding`、`merge_same_color`、`layer_groups` | 書き出し・角丸・面取り設定を変える |
+| `add_guide` | `kind`（`circle` / `rect` / `line` / `polygon`）、座標、`symmetry` | 任意の作図ガイド図形を追加し、交差領域を塗れるセルにする |
+| `clear_guides` | — | 作図ガイドをすべて削除する |
+| `guides_only` | `value`（true / false） | true でベースグリッドを使わず作図ガイドだけで分割する（Logo Grid モード） |
 
 ## 4. 文字で描く（`text`）
 
