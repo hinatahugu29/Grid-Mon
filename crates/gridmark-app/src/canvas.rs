@@ -12,7 +12,7 @@ use crate::render_cache::FillRenderCache;
 use gridmark_core::document::{Background, Document, Fills, Symmetry, flood_fill, symmetry_points};
 use gridmark_core::export_common::{
     CornerStyle, FilletCorner, MAX_CORNER, PathCmd, cell_shape, collect_fillet_corners,
-    contour_path_styled, union_polygons,
+    contour_path_styled, merged_shapes_with_gap,
 };
 use gridmark_core::geometry::{CellRenderMesh, Point, SpatialIndex, parse_hex_color};
 use gridmark_core::grids::Cell;
@@ -553,16 +553,31 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
             let pt = to_canvas(pos);
             let mut any_changed = false;
             for sp in symmetry_points(pt, state.doc.symmetry) {
-                if let Some(idx) = state.spatial.hit_test(sp, state.cells)
-                    && flood_fill(
+                if let Some(idx) = state.spatial.hit_test(sp, state.cells) {
+                    if state.doc.guides_only && !state.doc.guides.is_empty() {
+                        let cell_id = &state.cells[idx].id;
+                        let changed = match new_color {
+                            Some(c) => {
+                                let diff = state.doc.fills.get(cell_id).map(String::as_str) != Some(c);
+                                if diff {
+                                    state.doc.fills.insert(cell_id.clone(), c.to_string());
+                                }
+                                diff
+                            }
+                            None => state.doc.fills.remove(cell_id).is_some(),
+                        };
+                        if changed {
+                            any_changed = true;
+                        }
+                    } else if flood_fill(
                         state.cells,
                         state.adjacency,
                         &mut state.doc.fills,
                         idx,
                         new_color,
-                    )
-                {
-                    any_changed = true;
+                    ) {
+                        any_changed = true;
+                    }
                 }
             }
             if any_changed {
@@ -1385,13 +1400,13 @@ fn draw_fillet_vector_outline(
     let stroke_light = Stroke::new(1.2, Color32::from_rgba_unmultiplied(255, 255, 255, 210));
 
     for (_hex, group_cells) in grouped {
-        let polys: Vec<Vec<Point>> = group_cells
-            .iter()
-            .map(|c| cell_shape(&c.points, opts.gap))
-            .collect();
         let shapes = if opts.merge_same_color {
-            union_polygons(polys)
+            merged_shapes_with_gap(&group_cells, opts.gap, cell_size)
         } else {
+            let polys: Vec<Vec<Point>> = group_cells
+                .iter()
+                .map(|c| cell_shape(&c.points, opts.gap))
+                .collect();
             vec![polys]
         };
         for shape in shapes {

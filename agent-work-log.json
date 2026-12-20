@@ -944,5 +944,55 @@
     "uploaded_images": [],
     "notes": "README.md だけでなく docs/mcp-setup.md にも同じ旧パスが残っていたため併せて一括修正した。",
     "artifacts": []
+  },
+  {
+    "timestamp": "2026-12-20T20:58:00+09:00",
+    "user_request_summary": "全 37 ケースのテストレシピ集（17グリッド・密度・対称・ops・作図ガイド・書き出し・堅牢性）を実行・画像確認し、問題点を洗い出す依頼。",
+    "task_summary": "target/release/grid-mon-cli.exe を用いて全 37 ケースを一括実行・PNG/SVG 出力・コンタクトシート画像（sheet_1.png / sheet_2.png）を目視検証し、全件クラッシュゼロ・高速動作を確認した上で、4 つの明確な不具合・仕様の罠（高密度 line の点線化、guides_only での bucket 全面塗り、gap>0 時の同色結合無効化、transform の flip+dx 無視）を特定して報告した。",
+    "ai_interpretation": "つまり、1.4.0 の全機能を網羅した 37 件のテストレシピを実際に動かして出力画像と期待値を目視で突き合わせ、実運用で引っかかるバグや直感とズレる仕様を網羅的に洗い出してほしいということですね。",
+    "status": "completed",
+    "duration_minutes": 4,
+    "files_changed": [
+      "agent-work-log.json"
+    ],
+    "executed_actions": [
+      "37 ケースのテストレシピを scratch/test_suite/suite.json に保存し、grid-mon-cli.exe apply で全件実行（PNG/SVG/JSON/警告/処理時間を収集）",
+      "全 37 ケースのコンタクトシート画像 2 枚（sheet_1.png, sheet_2.png）を生成し、read_file で全ケースの出力画像を目視検証",
+      "4 件の具体的な不具合・仕様の罠（shapes.rs の LINE_STEP 固定、guides_only の bucket 挙動、gap>0 と merge_same_color の干渉、script.rs の transform dx/dy 無視）の原因をコードレベルで特定",
+      "agent-work-log.json に検証結果を記録"
+    ],
+    "uploaded_images": [],
+    "notes": "全 37 ケースとも終了コード 0、通常密度 30〜120ms・密度 256 でも 941ms で完了。警告テスト（22, 37）も期待通り警告出力。",
+    "artifacts": []
+  },
+  {
+    "timestamp": "2026-12-20T21:12:00+09:00",
+    "user_request_summary": "37 ケースのテストレシピ検証で特定した 4 点の問題（高密度 line の点線化、guides_only での bucket 全面塗り、gap>0 と同色結合の干渉、transform での反転＋dx/dy 無視）の修正依頼。",
+    "task_summary": "shapes.rs の適応ステップ化（高密度斜め線の実線化）、guides_only モードでの bucket 単一領域塗り、export_common.rs の結合後内側オフセット（merged_shapes_with_gap）による gap+同色結合の両立、script.rs の transform における反転/回転＋dx/dy 同時指定対応を実装し、全 37 ケース再実行による目視確認・全 70 リリース版テスト・Clippy・配布 zip 更新・コミット・Push まで完了した。",
+    "ai_interpretation": "つまり、網羅テストで見つかった 4 つの具体的な不具合・直感とズレる挙動をすべて根本解決し、37 ケースの再検証とリリースビルド・リモート反映までやり切ってほしいということですね。",
+    "status": "completed",
+    "duration_minutes": 10,
+    "files_changed": [
+      "crates/gridmark-core/src/shapes.rs",
+      "crates/gridmark-core/src/export_common.rs",
+      "crates/gridmark-core/src/export_svg.rs",
+      "crates/gridmark-core/src/export_png.rs",
+      "crates/gridmark-core/src/script.rs",
+      "crates/gridmark-app/src/canvas.rs",
+      "crates/gridmark-core/tests/script.rs",
+      "crates/gridmark-core/tests/export_and_shapes.rs",
+      "agent-work-log.json"
+    ],
+    "executed_actions": [
+      "shapes.rs の Line サンプリングをセル幅連動（typical_cell_size * 0.25）へ変更し密度 96/256 の斜め線を実線化",
+      "script.rs と canvas.rs で guides_only 時の bucket が隣接未塗り領域へ溢れないよう修正",
+      "export_common.rs に inset_contour / merged_shapes_with_gap を実装し、merge_same_color=true かつ gap>0 でも同色セルを結合した塊ごとに均一な隙間・フィレット/面取りが効くよう改善",
+      "script.rs の Op::Transform で flip/rotate と dx/dy の同時指定に対応",
+      "全 37 ケースを再実行してコンタクトシート画像で 4 点すべての改善を目視確認",
+      "回帰テスト追加・Clippy（警告ゼロ）・scripts/package.ps1（全 70 リリース版テスト・リリースビルド・配布 zip 更新）・コミット・Push を完了"
+    ],
+    "uploaded_images": [],
+    "notes": "特に export-chamfer（盾バッジ）は結合後インセットにより、面取りされた紺の盾と金の十字の間に均一なスリットが入る美しい仕上がりになった。",
+    "artifacts": []
   }
 ]

@@ -9,7 +9,7 @@ use crate::CANVAS_SIZE;
 use crate::document::{Background, Document, Fills};
 use crate::export_common::{
     CornerOverride, ExportOptions, MAX_CORNER, PathCmd, cell_shape, contour_path_styled,
-    export_view_box, typical_cell_size, union_polygons,
+    export_view_box, merged_shapes_with_gap, typical_cell_size, union_polygons,
 };
 use crate::geometry::Point;
 use crate::grids::Cell;
@@ -101,11 +101,7 @@ fn render_fills_svg_block(
 
     if options.merge_same_color {
         for (color, group_cells) in grouped {
-            let polys = group_cells
-                .iter()
-                .map(|c| cell_shape(&c.points, options.gap))
-                .collect();
-            let shapes = union_polygons(polys);
+            let shapes = merged_shapes_with_gap(&group_cells, options.gap, cell_size);
             if shapes.is_empty() {
                 continue;
             }

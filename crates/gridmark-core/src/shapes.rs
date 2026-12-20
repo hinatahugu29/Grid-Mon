@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use crate::document::{Symmetry, symmetry_points};
 use crate::geometry::{Point, SpatialIndex, polygon_centroid};
 use crate::grids::Cell;
+use crate::selection::typical_cell_size;
 
 /// 図形ツールの種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +35,9 @@ pub fn shape_cell_indices(
     match kind {
         ShapeKind::Line => {
             let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
-            let steps = (len / LINE_STEP).ceil().max(1.0) as usize;
+            // セル幅の 1/4 間隔でサンプリングし、高密度（96〜256）の斜め線でも途切れないようにする
+            let step = (typical_cell_size(cells) * 0.25).clamp(0.4, LINE_STEP);
+            let steps = (len / step).ceil().max(1.0) as usize;
             for i in 0..=steps {
                 let t = i as f64 / steps as f64;
                 let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];

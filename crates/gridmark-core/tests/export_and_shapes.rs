@@ -75,16 +75,28 @@ fn gap_shrinks_cells_and_svg_has_color_ids() {
         );
         assert!(svg.contains(r#"id="color-2dd4bf""#), "{svg}");
     }
-    // 隙間ありの結合では隣接セルがつながらず、輪郭が 2 つになる
+    // 結合 ON + 隙間ありでは、隣接セルは 1 つの塊に結合されたまま外周が内側へオフセットされる
     let merged = render_svg_from_cells_with_options(
         &doc,
         &cells,
         ExportOptions {
+            merge_same_color: true,
             gap: 0.2,
             ..ExportOptions::default()
         },
     );
-    assert_eq!(merged.matches('M').count(), 2);
+    assert_eq!(merged.matches('M').count(), 1);
+    // 結合 OFF + 隙間ありでは、セルごとに縮小されて 2 つのポリゴンになる
+    let split = render_svg_from_cells_with_options(
+        &doc,
+        &cells,
+        ExportOptions {
+            merge_same_color: false,
+            gap: 0.2,
+            ..ExportOptions::default()
+        },
+    );
+    assert_eq!(split.matches("<polygon ").count(), 2);
 }
 
 #[test]

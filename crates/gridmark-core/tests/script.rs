@@ -296,3 +296,37 @@ fn recipe_export_options_and_clear_corner_overrides() {
     apply_recipe(&mut doc, &clear);
     assert!(doc.corner_overrides.is_empty());
 }
+
+#[test]
+fn transform_flip_with_shift_and_guides_only_bucket() {
+    // 1. flip_h + copy + dx 併用で元を残しつつ右へ反転複製される
+    let json = r##"{
+        "grid": {"type": "square", "density": 16},
+        "ops": [
+            {"op": "rect", "from": [0.12, 0.12], "to": [0.18, 0.5], "color": "#1e3a5f"},
+            {"op": "transform", "region": [0.06, 0.06, 0.44, 0.56], "action": "flip_h", "copy": true, "dx": 0.5}
+        ]
+    }"##;
+    let mut doc = Document::default();
+    apply_recipe(&mut doc, &Recipe::from_json_str(json).unwrap());
+    // 左側（col 2）と右側（col 10〜13 付近）の両方に塗りが存在する
+    assert!(doc.fills.keys().any(|k| k.ends_with("-2")));
+    assert!(doc.fills.keys().any(|k| k.ends_with("-10") || k.ends_with("-11") || k.ends_with("-12") || k.ends_with("-13")));
+
+    // 2. guides_only の bucket は隣接する未塗り領域へ溢れず該当領域だけ塗る
+    let guide_bucket = r##"{
+        "guides_only": true,
+        "guides": [
+            {"kind": "circle", "center": [0.38, 0.5], "radius": 0.28},
+            {"kind": "circle", "center": [0.62, 0.5], "radius": 0.28}
+        ],
+        "ops": [
+            {"op": "bucket", "at": [0.2, 0.5], "color": "#0f766e"},
+            {"op": "bucket", "at": [0.5, 0.5], "color": "#f97316"},
+            {"op": "bucket", "at": [0.8, 0.5], "color": "#1e3a5f"}
+        ]
+    }"##;
+    let mut doc2 = Document::default();
+    apply_recipe(&mut doc2, &Recipe::from_json_str(guide_bucket).unwrap());
+    assert_eq!(doc2.fills.len(), 3, "3領域のみが色分けされ外側は塗られない");
+}

@@ -180,6 +180,71 @@ pub fn cell_shape(points: &[Point], gap: f64) -> Vec<Point> {
         .collect()
 }
 
+/// 結合後の輪郭（外輪郭 CW・穴 CCW 共通）を図形の内側方向へ `inset` だけ平行オフセットする。
+///
+/// 同色セル結合 ON かつ `gap > 0` のときに、セルをバラバラにせず結合塊（色ブロック）の輪郭間に
+/// 均一な隙間を作るために使用する。
+pub fn inset_contour(contour: &[Point], inset: f64) -> Vec<Point> {
+    let n = contour.len();
+    if inset <= 1e-6 || n < 3 {
+        return contour.to_vec();
+    }
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let prev = contour[(i + n - 1) % n];
+        let cur = contour[i];
+        let next = contour[(i + 1) % n];
+        let u = [cur[0] - prev[0], cur[1] - prev[1]];
+        let v = [next[0] - cur[0], next[1] - cur[1]];
+        let lu = u[0].hypot(u[1]);
+        let lv = v[0].hypot(v[1]);
+        if lu < 1e-9 || lv < 1e-9 {
+            out.push(cur);
+            continue;
+        }
+        // 画面座標系（X右・Y下）では外輪郭が CW、穴が CCW。
+        // どちらも (-dy, dx) が「図形を痩せさせる（外周は内側、穴は外側へ広げる）」方向になる。
+        let n1 = [-u[1] / lu, u[0] / lu];
+        let n2 = [-v[1] / lv, v[0] / lv];
+        let bx = n1[0] + n2[0];
+        let by = n1[1] + n2[1];
+        let denom = bx * n1[0] + by * n1[1];
+        if denom.abs() < 1e-4 {
+            out.push([cur[0] + n1[0] * inset, cur[1] + n1[1] * inset]);
+        } else {
+            let scale = (inset / denom).clamp(-inset * 2.5, inset * 2.5);
+            out.push([cur[0] + bx * scale, cur[1] + by * scale]);
+        }
+    }
+    out
+}
+
+/// 同色セル結合後に `gap` による内側オフセットを適用した輪郭群を返す。
+pub fn merged_shapes_with_gap(
+    group_cells: &[&Cell],
+    gap: f64,
+    cell_size: f64,
+) -> Vec<Vec<Vec<Point>>> {
+    let polys: Vec<Vec<Point>> = group_cells.iter().map(|c| c.points.clone()).collect();
+    let mut shapes = union_polygons(polys);
+    let gap = gap.clamp(0.0, MAX_GAP);
+    if gap <= 0.0 || shapes.is_empty() {
+        return shapes;
+    }
+    let inset = gap * cell_size * 0.5;
+    for shape in &mut shapes {
+        for contour in shape.iter_mut() {
+            let before_sign = polygon_signed_area(contour).signum();
+            let next = inset_contour(contour, inset);
+            // オフセットで輪郭が裏返って潰れた場合は元の輪郭を少し縮小して残す
+            if polygon_signed_area(&next).signum() == before_sign && next.len() >= 3 {
+                *contour = next;
+            }
+        }
+    }
+    shapes
+}
+
 /// 同一直線上にある冗長な中間頂点を除去する（大半径フィレットが長い辺をまたげるようにするため）。
 pub fn simplify_collinear(contour: &[Point]) -> Vec<Point> {
     let mut pts: Vec<Point> = Vec::with_capacity(contour.len());
@@ -494,13 +559,13 @@ pub fn collect_fillet_corners(
 
     let mut out: Vec<FilletCorner> = Vec::new();
     for (_hex, group_cells) in grouped {
-        let polys: Vec<Vec<Point>> = group_cells
-            .iter()
-            .map(|c| cell_shape(&c.points, options.gap))
-            .collect();
         let shapes = if options.merge_same_color {
-            union_polygons(polys)
+            merged_shapes_with_gap(&group_cells, options.gap, cell_size)
         } else {
+            let polys: Vec<Vec<Point>> = group_cells
+                .iter()
+                .map(|c| cell_shape(&c.points, options.gap))
+                .collect();
             vec![polys]
         };
         for shape in shapes {

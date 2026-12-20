@@ -933,16 +933,28 @@ fn apply_op(
             check_point(*at)?;
             let c = resolve_paint(paint, color)?;
             let mut hit = false;
-            for sp in symmetry_points(to_canvas(*at), doc.symmetry) {
-                if let Some(idx) = ctx.spatial.hit_test(sp, &ctx.cells) {
-                    hit = true;
-                    flood_fill(
-                        &ctx.cells,
-                        &ctx.adjacency,
-                        &mut doc.fills,
-                        idx,
-                        c.as_deref(),
-                    );
+            if doc.guides_only && !doc.guides.is_empty() {
+                // ガイドのみモードでは 1 領域 = 1 セルのため、隣接未塗り領域へ溢れさせず該当領域だけを塗る
+                let mut indices = Vec::new();
+                for sp in symmetry_points(to_canvas(*at), doc.symmetry) {
+                    if let Some(idx) = ctx.spatial.hit_test(sp, &ctx.cells) {
+                        hit = true;
+                        indices.push(idx);
+                    }
+                }
+                write_cells(&mut doc.fills, &ctx.cells, &indices, c.as_deref());
+            } else {
+                for sp in symmetry_points(to_canvas(*at), doc.symmetry) {
+                    if let Some(idx) = ctx.spatial.hit_test(sp, &ctx.cells) {
+                        hit = true;
+                        flood_fill(
+                            &ctx.cells,
+                            &ctx.adjacency,
+                            &mut doc.fills,
+                            idx,
+                            c.as_deref(),
+                        );
+                    }
                 }
             }
             if hit {
@@ -989,6 +1001,8 @@ fn apply_op(
             if selection.is_empty() {
                 return Err("region に入るセルがありません".into());
             }
+            let has_shift = *action != TransformAction::Move
+                && (dx.abs() > 1e-9 || dy.abs() > 1e-9);
             let tf = match action {
                 TransformAction::FlipH => SelectionTransform::FlipHorizontal,
                 TransformAction::FlipV => SelectionTransform::FlipVertical,
@@ -998,9 +1012,44 @@ fn apply_op(
                     SelectionTransform::Translate(dx * DRAW_SIZE, dy * DRAW_SIZE)
                 }
             };
-            let (fills, _) =
-                transform_selection(&ctx.cells, &ctx.spatial, &doc.fills, &selection, tf, *copy);
-            doc.fills = fills;
+            if has_shift {
+                // 反転・回転と同時に dx/dy が指定された場合は、選択セルを変換してから移動して合成する
+                let mut isolated = Fills::new();
+                for &idx in &selection {
+                    let id = &ctx.cells[idx].id;
+                    if let Some(c) = doc.fills.get(id) {
+                        isolated.insert(id.clone(), c.clone());
+                    }
+                }
+                let (step1_fills, step1_sel) = transform_selection(
+                    &ctx.cells,
+                    &ctx.spatial,
+                    &isolated,
+                    &selection,
+                    tf,
+                    false,
+                );
+                let (step2_fills, _) = transform_selection(
+                    &ctx.cells,
+                    &ctx.spatial,
+                    &step1_fills,
+                    &step1_sel,
+                    SelectionTransform::Translate(dx * DRAW_SIZE, dy * DRAW_SIZE),
+                    false,
+                );
+                if !*copy {
+                    for &idx in &selection {
+                        doc.fills.remove(&ctx.cells[idx].id);
+                    }
+                }
+                for (k, v) in step2_fills {
+                    doc.fills.insert(k, v);
+                }
+            } else {
+                let (fills, _) =
+                    transform_selection(&ctx.cells, &ctx.spatial, &doc.fills, &selection, tf, *copy);
+                doc.fills = fills;
+            }
             Ok(())
         }
         Op::AddLayer { name } => {

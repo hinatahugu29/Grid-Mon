@@ -9,7 +9,7 @@ use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
 use crate::document::{Background, Document};
 use crate::export_common::{
     ExportOptions, MAX_CORNER, PathCmd, cell_shape, contour_path_styled, export_view_box,
-    typical_cell_size, union_polygons,
+    merged_shapes_with_gap, typical_cell_size,
 };
 use crate::geometry::parse_hex_color;
 use crate::grids::Cell;
@@ -89,11 +89,7 @@ fn render_pixmap_with_options(
             let Some([r, g, b, a]) = parse_hex_color(hex) else {
                 continue;
             };
-            let polys = group_cells
-                .iter()
-                .map(|c| cell_shape(&c.points, options.gap))
-                .collect();
-            let shapes = union_polygons(polys);
+            let shapes = merged_shapes_with_gap(&group_cells, options.gap, cell_size);
             if shapes.is_empty() {
                 continue;
             }
