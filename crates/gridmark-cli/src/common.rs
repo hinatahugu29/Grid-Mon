@@ -79,12 +79,12 @@ impl ExportSettings {
 }
 
 pub fn export_svg(doc: &Document, path: &Path, settings: ExportSettings) -> Result<(), String> {
-    let ctx = GridContext::new(&doc.grid);
+    let ctx = GridContext::for_document(doc);
     export_svg_to_file_with_options(doc, &ctx.cells, settings.resolve(doc.export), path)
 }
 
 pub fn export_png(doc: &Document, path: &Path, settings: ExportSettings) -> Result<(), String> {
-    let ctx = GridContext::new(&doc.grid);
+    let ctx = GridContext::for_document(doc);
     export_png_to_file_with_options(doc, &ctx.cells, settings.size, &settings.resolve(doc.export), path)
 }
 
@@ -93,12 +93,12 @@ pub fn export_favicon(
     dir: &Path,
     settings: ExportSettings,
 ) -> Result<Vec<String>, String> {
-    let ctx = GridContext::new(&doc.grid);
+    let ctx = GridContext::for_document(doc);
     export_favicon_set(doc, &ctx.cells, &settings.resolve(doc.export), dir)
 }
 
 pub fn render_png(doc: &Document, settings: ExportSettings) -> Result<Vec<u8>, String> {
-    let ctx = GridContext::new(&doc.grid);
+    let ctx = GridContext::for_document(doc);
     render_png_bytes_with_options(doc, &ctx.cells, settings.size, &settings.resolve(doc.export))
 }
 
@@ -237,7 +237,7 @@ pub fn trace_into(
         warnings.extend(apply_recipe(doc, &recipe).warnings);
     }
 
-    let ctx = GridContext::new(&doc.grid);
+    let ctx = GridContext::for_document(doc);
     let opts = TraceOptions {
         max_colors: req.colors,
         alpha_threshold: 128,

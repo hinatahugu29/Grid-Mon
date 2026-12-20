@@ -7,9 +7,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::arrangement::{GuideShape, slice_cells_with_guides};
 use crate::export_common::{CornerOverride, CornerStyle, ExportOptions, MAX_CORNER, corner_override_tolerance};
 use crate::geometry::{Point, SpatialIndex, polygon_centroid};
-use crate::grids::{Cell, GridParams, GridType};
+use crate::grids::{Cell, GridParams, GridType, generate_cells};
 use crate::{CANVAS_CENTER, CANVAS_SIZE};
 
 /// セル ID -> "#rrggbb" 形式の色文字列。
@@ -193,6 +194,10 @@ fn default_true() -> bool {
     true
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// レイヤー。編集中（アクティブ）のレイヤーの塗りは [`Document::fills`] 側に置き、
 /// ここの `fills` は空にしておく（既存のツールが `fills` をそのまま編集できるようにするため）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -244,6 +249,12 @@ pub struct Document {
     /// 特定の頂点（角）に対する個別フィレット設定。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub corner_overrides: Vec<CornerOverride>,
+    /// ユーザーが配置した任意の作図ガイド図形（円・長方形・直線・正多角形）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guides: Vec<GuideShape>,
+    /// true のときベースグリッドを使わず、作図ガイドだけで描画領域を切り分ける（Logo Grid モード）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub guides_only: bool,
 }
 
 impl Default for Document {
@@ -259,11 +270,25 @@ impl Default for Document {
             active_layer: 0,
             export: ExportOptions::default(),
             corner_overrides: Vec::new(),
+            guides: Vec::new(),
+            guides_only: false,
         }
     }
 }
 
 impl Document {
+    /// 文書のグリッド設定と作図ガイド（`guides` / `guides_only`）から最終的なセル一覧を生成する。
+    pub fn generate_cells(&self) -> Vec<Cell> {
+        if self.guides.is_empty() {
+            return generate_cells(&self.grid);
+        }
+        if self.guides_only {
+            return slice_cells_with_guides(&[], &self.guides, true);
+        }
+        let base = generate_cells(&self.grid);
+        slice_cells_with_guides(&base, &self.guides, false)
+    }
+
     // ---- レイヤー ----
 
     /// 単一レイヤーの文書を、明示的なレイヤー 1 枚の形にする。
@@ -330,6 +355,8 @@ impl Document {
             active_layer: self.active_layer,
             export: self.export,
             corner_overrides: self.corner_overrides.clone(),
+            guides: self.guides.clone(),
+            guides_only: self.guides_only,
         }
     }
 
@@ -529,7 +556,7 @@ impl Document {
         let value: serde_json::Value = serde_json::from_str(json)?;
         let is_document = value
             .as_object()
-            .is_some_and(|o| ["grid", "fills", "layers"].iter().any(|k| o.contains_key(*k)));
+            .is_some_and(|o| ["grid", "fills", "layers", "guides"].iter().any(|k| o.contains_key(*k)));
         if !is_document {
             let is_recipe = value.is_array() || value.get("ops").is_some();
             return Err(serde_json::Error::custom(if is_recipe {

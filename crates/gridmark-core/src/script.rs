@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
+use crate::arrangement::{GuideShape, symmetry_guide_shapes};
 use crate::brush::{MAX_BRUSH_SIZE, MIN_BRUSH_SIZE, brush_cells};
 use crate::document::{Background, Document, Fills, Symmetry, flood_fill, symmetry_points};
 use crate::export_common::{CornerStyle, CornerTarget, MAX_CORNER, MAX_GAP, MAX_PADDING};
@@ -41,6 +42,12 @@ pub struct Recipe {
     /// 書き出し設定（角丸・面取り・隙間・トリムなど。指定された項目だけ上書き）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export: Option<ExportSpec>,
+    /// 作図ガイド図形（0〜1 正規化座標）。指定すると追加される。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guides: Vec<GuideSpec>,
+    /// true にするとベースグリッドを使わず作図ガイドだけで分割する（Logo Grid モード）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guides_only: Option<bool>,
     #[serde(default)]
     pub ops: Vec<Op>,
     /// 読み込み時に見つけた注意（不明な項目など）。適用時に警告として報告する。
@@ -131,8 +138,112 @@ pub struct ExportSpec {
     pub layer_groups: Option<bool>,
 }
 
+/// レシピ用の作図ガイド図形（座標は 0〜1 の正規化割合）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GuideSpec {
+    Circle {
+        center: NPoint,
+        radius: f64,
+    },
+    Rect {
+        from: NPoint,
+        to: NPoint,
+    },
+    Line {
+        from: NPoint,
+        to: NPoint,
+        #[serde(default)]
+        infinite: bool,
+    },
+    Polygon {
+        center: NPoint,
+        radius: f64,
+        #[serde(default = "default_hex_sides")]
+        sides: u32,
+        #[serde(default)]
+        angle_deg: f64,
+    },
+}
+
+fn default_hex_sides() -> u32 {
+    6
+}
+
+impl GuideSpec {
+    fn to_guide_shape(&self) -> Result<GuideShape, String> {
+        match *self {
+            GuideSpec::Circle { center, radius } => {
+                check_point(center)?;
+                if !radius.is_finite() || radius <= 0.0 || radius > 2.0 {
+                    return Err(format!("radius {radius} は 0 より大きく 2 以下で指定してください"));
+                }
+                let p = to_canvas(center);
+                Ok(GuideShape::Circle {
+                    cx: p[0],
+                    cy: p[1],
+                    r: radius * DRAW_SIZE,
+                })
+            }
+            GuideSpec::Rect { from, to } => {
+                check_point(from)?;
+                check_point(to)?;
+                let a = to_canvas(from);
+                let b = to_canvas(to);
+                Ok(GuideShape::Rect {
+                    x0: a[0],
+                    y0: a[1],
+                    x1: b[0],
+                    y1: b[1],
+                })
+            }
+            GuideSpec::Line { from, to, infinite } => {
+                check_point(from)?;
+                check_point(to)?;
+                let a = to_canvas(from);
+                let b = to_canvas(to);
+                Ok(GuideShape::Line {
+                    x0: a[0],
+                    y0: a[1],
+                    x1: b[0],
+                    y1: b[1],
+                    infinite,
+                })
+            }
+            GuideSpec::Polygon {
+                center,
+                radius,
+                sides,
+                angle_deg,
+            } => {
+                check_point(center)?;
+                if !radius.is_finite() || radius <= 0.0 || radius > 2.0 {
+                    return Err(format!("radius {radius} は 0 より大きく 2 以下で指定してください"));
+                }
+                let p = to_canvas(center);
+                Ok(GuideShape::Polygon {
+                    cx: p[0],
+                    cy: p[1],
+                    r: radius * DRAW_SIZE,
+                    sides: sides.clamp(3, 24),
+                    angle_deg,
+                })
+            }
+        }
+    }
+}
+
 /// レシピの一番外側で使える項目。
-const RECIPE_KEYS: &[&str] = &["grid", "symmetry", "background", "color", "export", "ops"];
+const RECIPE_KEYS: &[&str] = &[
+    "grid",
+    "symmetry",
+    "background",
+    "color",
+    "export",
+    "guides",
+    "guides_only",
+    "ops",
+];
 
 /// 操作ごとに使える項目（`op` 以外）。塗る操作は共通で `color` と `erase` も使える。
 fn op_keys(op: &str) -> Option<&'static [&'static str]> {
@@ -150,6 +261,19 @@ fn op_keys(op: &str) -> Option<&'static [&'static str]> {
             "corner_target",
             "layer_groups",
         ],
+        "add_guide" => &[
+            "kind",
+            "center",
+            "radius",
+            "from",
+            "to",
+            "infinite",
+            "sides",
+            "angle_deg",
+            "symmetry",
+        ],
+        "clear_guides" => &[],
+        "guides_only" => &["value"],
         "point" => &["at", "size", "color", "erase"],
         "line" => &["points", "color", "erase"],
         "rect" | "ellipse" => &["from", "to", "color", "erase"],
@@ -442,6 +566,17 @@ pub enum Op {
     },
     /// 書き出し設定（角丸・面取り・隙間・トリムなど）を更新する。
     Export(ExportSpec),
+    /// 作図ガイド図形を追加する（`symmetry` が true なら対称モードに従って配置）。
+    AddGuide {
+        #[serde(flatten)]
+        guide: GuideSpec,
+        #[serde(default)]
+        symmetry: bool,
+    },
+    /// すべての作図ガイドを削除する。
+    ClearGuides,
+    /// ガイドのみで分割するモード（Logo Grid モード）を切り替える。
+    GuidesOnly { value: bool },
 }
 
 fn default_true() -> bool {
@@ -470,6 +605,9 @@ impl Op {
             Op::SelectLayer { .. } => "select_layer",
             Op::LayerVisible { .. } => "layer_visible",
             Op::Export(_) => "export",
+            Op::AddGuide { .. } => "add_guide",
+            Op::ClearGuides => "clear_guides",
+            Op::GuidesOnly { .. } => "guides_only",
         }
     }
 }
@@ -485,13 +623,20 @@ pub struct GridContext {
 
 impl GridContext {
     pub fn new(params: &GridParams) -> Self {
-        let cells = generate_cells(params);
+        Self::from_cells(params.clone(), generate_cells(params))
+    }
+
+    pub fn for_document(doc: &Document) -> Self {
+        Self::from_cells(doc.grid.clone(), doc.generate_cells())
+    }
+
+    fn from_cells(params: GridParams, cells: Vec<Cell>) -> Self {
         let grid_dim = SpatialIndex::recommended_dim(cells.len());
         let spatial = SpatialIndex::build(&cells, CANVAS_SIZE, CANVAS_SIZE, grid_dim);
         let adjacency = build_adjacency(&cells);
         let cell_size = typical_cell_size(&cells);
         Self {
-            params: params.clone(),
+            params,
             cells,
             spatial,
             adjacency,
@@ -544,7 +689,7 @@ pub fn normalize_color(s: &str) -> Option<String> {
 pub fn apply_recipe(doc: &mut Document, recipe: &Recipe) -> ApplyReport {
     let mut report = ApplyReport::default();
     report.warnings.extend(recipe.notes.iter().cloned());
-    let mut ctx = GridContext::new(&doc.grid);
+    let mut ctx = GridContext::for_document(doc);
     let mut color = DEFAULT_COLOR.to_string();
 
     let mut head: Vec<Op> = Vec::new();
@@ -568,6 +713,15 @@ pub fn apply_recipe(doc: &mut Document, recipe: &Recipe) -> ApplyReport {
     }
     if let Some(spec) = recipe.export {
         head.push(Op::Export(spec));
+    }
+    if let Some(v) = recipe.guides_only {
+        head.push(Op::GuidesOnly { value: v });
+    }
+    for g in &recipe.guides {
+        head.push(Op::AddGuide {
+            guide: g.clone(),
+            symmetry: false,
+        });
     }
 
     for (i, op) in head.iter().chain(recipe.ops.iter()).enumerate() {
@@ -659,12 +813,12 @@ fn apply_op(
             });
             params.density = clamped;
             if params != doc.grid {
-                let next = GridContext::new(&params);
+                let base = doc.clone();
+                doc.grid = params;
+                let next = GridContext::for_document(doc);
                 if *carry {
-                    let base = doc.clone();
                     doc.remap_layers_from(&base, &ctx.cells, &next.cells);
                 }
-                doc.grid = params;
                 *ctx = next;
             }
             note.map_or(Ok(()), Err)
@@ -912,6 +1066,39 @@ fn apply_op(
             }
             Ok(())
         }
+        Op::AddGuide { guide, symmetry } => {
+            let shape = guide.to_guide_shape()?;
+            let prev = doc.clone();
+            let old_cells = ctx.cells.clone();
+            if *symmetry {
+                doc.guides.extend(symmetry_guide_shapes(&shape, doc.symmetry));
+            } else {
+                doc.guides.push(shape);
+            }
+            *ctx = GridContext::for_document(doc);
+            doc.remap_layers_from(&prev, &old_cells, &ctx.cells);
+            Ok(())
+        }
+        Op::ClearGuides => {
+            if !doc.guides.is_empty() {
+                let prev = doc.clone();
+                let old_cells = ctx.cells.clone();
+                doc.guides.clear();
+                *ctx = GridContext::for_document(doc);
+                doc.remap_layers_from(&prev, &old_cells, &ctx.cells);
+            }
+            Ok(())
+        }
+        Op::GuidesOnly { value } => {
+            if doc.guides_only != *value {
+                let prev = doc.clone();
+                let old_cells = ctx.cells.clone();
+                doc.guides_only = *value;
+                *ctx = GridContext::for_document(doc);
+                doc.remap_layers_from(&prev, &old_cells, &ctx.cells);
+            }
+            Ok(())
+        }
     }
 }
 
@@ -1142,7 +1329,7 @@ pub fn default_text_size(doc: &Document) -> usize {
 /// 文書の要約と、文字の図（`text_size` が 0 なら既定の大きさ）を返す。
 pub fn summary_text(doc: &Document, text_size: usize) -> String {
     use std::fmt::Write;
-    let ctx = GridContext::new(&doc.grid);
+    let ctx = GridContext::for_document(doc);
     let mut s = describe_document(doc, &ctx);
     let n = if text_size == 0 {
         default_text_size(doc)

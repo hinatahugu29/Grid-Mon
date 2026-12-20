@@ -12,7 +12,7 @@ use crate::export_common::{
     typical_cell_size, union_polygons,
 };
 use crate::geometry::parse_hex_color;
-use crate::grids::{Cell, generate_cells};
+use crate::grids::Cell;
 
 /// デフォルトの PNG 書き出しサイズ（1024 x 1024）。
 pub const DEFAULT_PNG_SIZE: u32 = 1024;
@@ -207,7 +207,7 @@ pub fn render_png_bytes_from_cells(
 
 /// ドキュメントから PNG バイト列を生成する。
 pub fn render_png_bytes(doc: &Document, size: u32) -> Result<Vec<u8>, String> {
-    let cells = generate_cells(&doc.grid);
+    let cells = doc.generate_cells();
     render_png_bytes_from_cells(doc, &cells, size)
 }
 

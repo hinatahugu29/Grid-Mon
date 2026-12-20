@@ -101,3 +101,77 @@ fn new_grids_are_deterministic_and_clamped() {
         assert_eq!(over.clamped_density(), gt.max_density());
     }
 }
+
+#[test]
+fn custom_guides_slice_intersection_symmetry_snap_and_recipe() {
+    use gridmark_core::arrangement::{
+        GuidePreset, GuideShape, preset_guides, slice_cells_with_guides, snap_guide_point,
+        symmetry_guide_shapes,
+    };
+    use gridmark_core::document::{Document, Symmetry};
+    use gridmark_core::script::{Recipe, apply_recipe};
+
+    // 1. ヴェシカ・ピスキス（重なる2つの円）をガイドのみモードで切り分けると、
+    //    左三日月・中央レンズ・右三日月・外周(穴分割)の交差領域すべてがセルになる
+    let guides = preset_guides(GuidePreset::VesicaPiscis);
+    let cells = slice_cells_with_guides(&[], &guides, true);
+    assert!(cells.len() >= 4, "交差領域を含めて 4 セル以上: {}", cells.len());
+    let total: f64 = cells.iter().map(|c| polygon_area(&c.points)).sum();
+    let expected = DRAW_SIZE * DRAW_SIZE;
+    assert!((total - expected).abs() / expected < 1e-3);
+
+    // 2. ハイブリッドモード（四角 4x4 + 中央に円 1 つ）でセルが増え、全面積が一致する
+    let base = generate_cells(&GridParams {
+        grid_type: GridType::Square,
+        density: 4,
+    });
+    let circle = GuideShape::Circle {
+        cx: 500.0,
+        cy: 500.0,
+        r: 200.0,
+    };
+    let hybrid = slice_cells_with_guides(&base, std::slice::from_ref(&circle), false);
+    assert!(hybrid.len() > base.len(), "円が通るセルが細分化される");
+    let h_total: f64 = hybrid.iter().map(|c| polygon_area(&c.points)).sum();
+    assert!((h_total - expected).abs() / expected < 1e-3);
+
+    // 3. 対称配置（左に円を置くと Horizontal で 2 つになる）
+    let left_circle = GuideShape::Circle {
+        cx: 350.0,
+        cy: 500.0,
+        r: 150.0,
+    };
+    let sym = symmetry_guide_shapes(&left_circle, Symmetry::Horizontal);
+    assert_eq!(sym.len(), 2);
+
+    // 4. スナップ（中心付近の点が [500, 500] へ吸着）
+    let (snapped, hit) = snap_guide_point([505.0, 496.0], &base, &guides, 15.0);
+    assert!(hit);
+    assert_eq!(snapped, [500.0, 500.0]);
+
+    // 5. レシピからの guides_only + guides 指定、交差中央セルの塗り、JSON 往復
+    let recipe_json = r##"{
+        "guides_only": true,
+        "guides": [
+            {"kind": "circle", "center": [0.4, 0.5], "radius": 0.28},
+            {"kind": "circle", "center": [0.6, 0.5], "radius": 0.28}
+        ],
+        "color": "#2dd4bf",
+        "ops": [
+            {"op": "point", "at": [0.5, 0.5]}
+        ]
+    }"##;
+    let recipe = Recipe::from_json_str(recipe_json).unwrap();
+    assert!(recipe.notes.is_empty(), "{:?}", recipe.notes);
+    let mut doc = Document::default();
+    let report = apply_recipe(&mut doc, &recipe);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert!(doc.guides_only);
+    assert_eq!(doc.guides.len(), 2);
+    assert_eq!(doc.fills.len(), 1, "中央のレンズ交差領域だけが塗られる");
+
+    let saved = doc.to_json_pretty().unwrap();
+    let restored = Document::from_json_str(&saved).unwrap();
+    assert_eq!(restored.guides, doc.guides);
+    assert_eq!(restored.guides_only, doc.guides_only);
+}

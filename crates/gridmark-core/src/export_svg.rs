@@ -12,7 +12,7 @@ use crate::export_common::{
     export_view_box, typical_cell_size, union_polygons,
 };
 use crate::geometry::Point;
-use crate::grids::{Cell, generate_cells};
+use crate::grids::Cell;
 
 /// SVG 書き出しオプション（PNG と共通の [`ExportOptions`]）。
 pub type SvgExportOptions = ExportOptions;
@@ -275,13 +275,13 @@ pub fn render_svg_from_cells(doc: &Document, cells: &[Cell]) -> String {
 
 /// ドキュメントから SVG 文字列を生成する（セル単位のポリゴン出力）。
 pub fn render_svg(doc: &Document) -> String {
-    let cells = generate_cells(&doc.grid);
+    let cells = doc.generate_cells();
     render_svg_from_cells(doc, &cells)
 }
 
 /// ドキュメントから同色結合済み SVG 文字列を生成する。
 pub fn render_svg_merged(doc: &Document) -> String {
-    let cells = generate_cells(&doc.grid);
+    let cells = doc.generate_cells();
     render_svg_from_cells_with_options(doc, &cells, SvgExportOptions::default())
 }
 
