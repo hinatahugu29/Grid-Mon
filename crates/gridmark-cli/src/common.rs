@@ -4,8 +4,12 @@ use std::io::Read;
 use std::path::Path;
 
 use gridmark_core::document::Document;
-use gridmark_core::export_common::ExportOptions;
-use gridmark_core::export_png::{export_png_to_file_with_options, render_png_bytes_with_options};
+use gridmark_core::export_common::{
+    CornerStyle, CornerTarget, ExportOptions, MAX_CORNER, MAX_GAP, MAX_PADDING,
+};
+use gridmark_core::export_png::{
+    export_favicon_set, export_png_to_file_with_options, render_png_bytes_with_options,
+};
 use gridmark_core::export_svg::export_svg_to_file_with_options;
 use gridmark_core::geometry::parse_hex_color;
 use gridmark_core::grids::GridType;
@@ -29,44 +33,73 @@ pub fn read_input(path: &str) -> Result<String, String> {
     }
 }
 
-/// 書き出し設定。
+/// 書き出し設定（省略された項目は文書内の `doc.export` を既定値として継承する）。
 #[derive(Debug, Clone, Copy)]
 pub struct ExportSettings {
     pub size: u32,
-    pub trim: bool,
+    pub trim: Option<bool>,
+    pub padding: Option<f64>,
+    pub gap: Option<f64>,
+    pub corner: Option<f64>,
+    pub corner_style: Option<CornerStyle>,
+    pub corner_target: Option<CornerTarget>,
+    pub merge_same_color: Option<bool>,
+    pub layer_groups: Option<bool>,
 }
 
 impl Default for ExportSettings {
     fn default() -> Self {
         Self {
             size: 1024,
-            trim: false,
+            trim: None,
+            padding: None,
+            gap: None,
+            corner: None,
+            corner_style: None,
+            corner_target: None,
+            merge_same_color: None,
+            layer_groups: None,
         }
     }
 }
 
 impl ExportSettings {
-    fn options(self) -> ExportOptions {
+    pub fn resolve(self, base: ExportOptions) -> ExportOptions {
         ExportOptions {
-            trim: self.trim,
-            ..ExportOptions::default()
+            merge_same_color: self.merge_same_color.unwrap_or(base.merge_same_color),
+            trim: self.trim.unwrap_or(base.trim),
+            padding: self.padding.unwrap_or(base.padding).clamp(0.0, MAX_PADDING),
+            gap: self.gap.unwrap_or(base.gap).clamp(0.0, MAX_GAP),
+            corner: self.corner.unwrap_or(base.corner).clamp(0.0, MAX_CORNER),
+            corner_style: self.corner_style.unwrap_or(base.corner_style),
+            corner_target: self.corner_target.unwrap_or(base.corner_target),
+            layer_groups: self.layer_groups.unwrap_or(base.layer_groups),
         }
     }
 }
 
 pub fn export_svg(doc: &Document, path: &Path, settings: ExportSettings) -> Result<(), String> {
     let ctx = GridContext::new(&doc.grid);
-    export_svg_to_file_with_options(doc, &ctx.cells, settings.options(), path)
+    export_svg_to_file_with_options(doc, &ctx.cells, settings.resolve(doc.export), path)
 }
 
 pub fn export_png(doc: &Document, path: &Path, settings: ExportSettings) -> Result<(), String> {
     let ctx = GridContext::new(&doc.grid);
-    export_png_to_file_with_options(doc, &ctx.cells, settings.size, &settings.options(), path)
+    export_png_to_file_with_options(doc, &ctx.cells, settings.size, &settings.resolve(doc.export), path)
+}
+
+pub fn export_favicon(
+    doc: &Document,
+    dir: &Path,
+    settings: ExportSettings,
+) -> Result<Vec<String>, String> {
+    let ctx = GridContext::new(&doc.grid);
+    export_favicon_set(doc, &ctx.cells, &settings.resolve(doc.export), dir)
 }
 
 pub fn render_png(doc: &Document, settings: ExportSettings) -> Result<Vec<u8>, String> {
     let ctx = GridContext::new(&doc.grid);
-    render_png_bytes_with_options(doc, &ctx.cells, settings.size, &settings.options())
+    render_png_bytes_with_options(doc, &ctx.cells, settings.size, &settings.resolve(doc.export))
 }
 
 /// トレースの前に画像の長辺をこのピクセル数まで縮める（アプリの下絵と同じ。セルの色の平均には十分）。

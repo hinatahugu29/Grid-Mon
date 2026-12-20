@@ -7,6 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::export_common::{CornerOverride, CornerStyle, ExportOptions, MAX_CORNER, corner_override_tolerance};
 use crate::geometry::{Point, SpatialIndex, polygon_centroid};
 use crate::grids::{Cell, GridParams, GridType};
 use crate::{CANVAS_CENTER, CANVAS_SIZE};
@@ -237,6 +238,12 @@ pub struct Document {
     /// 編集中のレイヤー番号。
     #[serde(default)]
     pub active_layer: usize,
+    /// 書き出し設定（角丸・フィレット・隙間・トリム・レイヤー別 SVG など）。
+    #[serde(default, skip_serializing_if = "ExportOptions::is_default")]
+    pub export: ExportOptions,
+    /// 特定の頂点（角）に対する個別フィレット設定。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub corner_overrides: Vec<CornerOverride>,
 }
 
 impl Default for Document {
@@ -250,6 +257,8 @@ impl Default for Document {
             fills: Fills::new(),
             layers: Vec::new(),
             active_layer: 0,
+            export: ExportOptions::default(),
+            corner_overrides: Vec::new(),
         }
     }
 }
@@ -319,6 +328,8 @@ impl Document {
             fills,
             layers: self.layers.clone(),
             active_layer: self.active_layer,
+            export: self.export,
+            corner_overrides: self.corner_overrides.clone(),
         }
     }
 
@@ -430,6 +441,44 @@ impl Document {
     }
 
     // ---- 塗り ----
+
+    /// 指定座標の個別フィレット設定を追加・更新する（近傍に既存があれば置換）。
+    pub fn set_corner_override(
+        &mut self,
+        pt: Point,
+        radius: f64,
+        style: Option<CornerStyle>,
+        cell_size: f64,
+    ) {
+        let radius = radius.clamp(0.0, MAX_CORNER);
+        let tol_sq = corner_override_tolerance(cell_size).powi(2);
+        if let Some(ov) = self
+            .corner_overrides
+            .iter_mut()
+            .find(|ov| (ov.x - pt[0]).powi(2) + (ov.y - pt[1]).powi(2) <= tol_sq)
+        {
+            ov.x = pt[0];
+            ov.y = pt[1];
+            ov.radius = radius;
+            ov.style = style;
+        } else {
+            self.corner_overrides.push(CornerOverride {
+                x: pt[0],
+                y: pt[1],
+                radius,
+                style,
+            });
+        }
+    }
+
+    /// 指定座標付近の個別フィレット設定を削除する。削除できたら true。
+    pub fn remove_corner_override(&mut self, pt: Point, cell_size: f64) -> bool {
+        let tol_sq = corner_override_tolerance(cell_size).powi(2);
+        let before = self.corner_overrides.len();
+        self.corner_overrides
+            .retain(|ov| (ov.x - pt[0]).powi(2) + (ov.y - pt[1]).powi(2) > tol_sq);
+        self.corner_overrides.len() != before
+    }
 
     /// 現在のグリッド種別に属する塗りだけを全消去する。
     pub fn clear_current_grid_fills(&mut self) {

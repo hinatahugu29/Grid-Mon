@@ -19,8 +19,8 @@ use gridmark_core::document::Document;
 use gridmark_core::script::{Recipe, apply_recipe};
 
 use common::{
-    ExportSettings, TraceRequest, export_png, export_svg, load_image, parse_palette, read_input,
-    report_text, summary, trace_into,
+    ExportSettings, TraceRequest, export_favicon, export_png, export_svg, load_image,
+    parse_palette, read_input, report_text, summary, trace_into,
 };
 
 const USAGE: &str = "\
@@ -47,7 +47,15 @@ apply のオプション:
   -o, --out <path>    結果を保存ファイル（Grid-Mon で開ける JSON）として書き出す
   --svg <path>        SVG を書き出す
   --png <path>        PNG を書き出す（--size で一辺のピクセル数、既定 1024）
+  --favicon-dir <dir> favicon.ico と各サイズ PNG 一式を指定ディレクトリへ書き出す
   --trim              書き出しを塗った範囲に合わせて切り抜く
+  --padding <0..0.5>  トリム時の余白割合（既定は文書設定または 0.1）
+  --corner <0..4.0>   角丸・フィレット半径（セル一辺に対する倍率）
+  --corner-style <s>  角の形状（round / chamfer）
+  --corner-target <t> 角の対象（both / outer / inner）
+  --gap <0..0.4>      セル間の隙間割合
+  --no-merge          同色セル結合を無効にしてセル単位で書き出す
+  --layer-groups      SVG を表示中レイヤーごとに <g> でグループ分けして書き出す
   --text-size N       結果の文字の図の大きさ（0 で表示しない）
   --strict            警告があれば終了コード 2 で終わる
 
@@ -66,6 +74,7 @@ struct Args {
     out: Option<PathBuf>,
     svg: Option<PathBuf>,
     png: Option<PathBuf>,
+    favicon_dir: Option<PathBuf>,
     export: ExportSettings,
     text_size: Option<usize>,
     strict: bool,
@@ -79,6 +88,7 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
         out: None,
         svg: None,
         png: None,
+        favicon_dir: None,
         export: ExportSettings::default(),
         text_size: None,
         strict: false,
@@ -96,6 +106,7 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
             "-o" | "--out" => a.out = Some(value("--out")?.into()),
             "--svg" => a.svg = Some(value("--svg")?.into()),
             "--png" => a.png = Some(value("--png")?.into()),
+            "--favicon-dir" => a.favicon_dir = Some(value("--favicon-dir")?.into()),
             "--size" => {
                 a.export.size = value("--size")?
                     .parse()
@@ -108,7 +119,47 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
                         .map_err(|_| "--text-size は整数で指定してください".to_string())?,
                 );
             }
-            "--trim" => a.export.trim = true,
+            "--trim" => a.export.trim = Some(true),
+            "--no-trim" => a.export.trim = Some(false),
+            "--padding" => {
+                a.export.padding = Some(
+                    value("--padding")?
+                        .parse()
+                        .map_err(|_| "--padding は数値（0〜0.5）で指定してください".to_string())?,
+                );
+            }
+            "--gap" => {
+                a.export.gap = Some(
+                    value("--gap")?
+                        .parse()
+                        .map_err(|_| "--gap は数値（0〜0.4）で指定してください".to_string())?,
+                );
+            }
+            "--corner" => {
+                a.export.corner = Some(
+                    value("--corner")?
+                        .parse()
+                        .map_err(|_| "--corner は数値（0〜4.0）で指定してください".to_string())?,
+                );
+            }
+            "--corner-style" => {
+                let v = value("--corner-style")?;
+                a.export.corner_style = Some(
+                    serde_json::from_value(serde_json::Value::String(v.clone()))
+                        .map_err(|_| format!("--corner-style {v} は使えません（round / chamfer）"))?,
+                );
+            }
+            "--corner-target" => {
+                let v = value("--corner-target")?;
+                a.export.corner_target = Some(
+                    serde_json::from_value(serde_json::Value::String(v.clone())).map_err(|_| {
+                        format!("--corner-target {v} は使えません（both / outer / inner）")
+                    })?,
+                );
+            }
+            "--no-merge" => a.export.merge_same_color = Some(false),
+            "--merge" => a.export.merge_same_color = Some(true),
+            "--layer-groups" => a.export.layer_groups = Some(true),
             "--type" => {
                 let v = value("--type")?;
                 a.trace.grid_type = Some(
@@ -154,6 +205,10 @@ fn write_outputs(doc: &Document, a: &Args) -> Result<Vec<String>, String> {
     if let Some(p) = &a.png {
         export_png(doc, p, a.export)?;
         written.push(format!("PNG: {}", p.display()));
+    }
+    if let Some(dir) = &a.favicon_dir {
+        let files = export_favicon(doc, dir, a.export)?;
+        written.push(format!("favicon ({} ファイル): {}", files.len(), dir.display()));
     }
     Ok(written)
 }
@@ -250,8 +305,8 @@ fn run(raw: Vec<String>) -> Result<ExitCode, String> {
                 return Err("render には保存ファイルを 1 つ指定してください".into());
             };
             let doc = Document::load_from_file(doc_path.as_ref())?;
-            if a.svg.is_none() && a.png.is_none() {
-                return Err("--svg または --png を指定してください".into());
+            if a.svg.is_none() && a.png.is_none() && a.favicon_dir.is_none() {
+                return Err("--svg / --png / --favicon-dir のいずれかを指定してください".into());
             }
             for w in write_outputs(&doc, &a)? {
                 println!("{w}");

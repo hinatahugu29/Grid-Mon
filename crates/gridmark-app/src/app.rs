@@ -9,7 +9,6 @@ use gridmark_core::color::{ColorVariation, apply_variation};
 use gridmark_core::document::{
     Background, Document, Fills, History, Symmetry, sample_document,
 };
-use gridmark_core::export_common::ExportOptions;
 use gridmark_core::export_png::{
     DEFAULT_PNG_SIZE, export_favicon_set, export_png_to_file_with_options,
     render_png_bytes_with_options,
@@ -106,7 +105,6 @@ pub struct GridMarkApp {
     palette_preset_idx: usize,
     tool: PaintTool,
     show_grid_lines: bool,
-    export_opts: ExportOptions,
     png_size: u32,
 
     // ストローク中の Undo スナップショットと補間用座標
@@ -188,7 +186,6 @@ impl GridMarkApp {
             palette_preset_idx: 0,
             tool: PaintTool::Brush,
             show_grid_lines: true,
-            export_opts: ExportOptions::default(),
             png_size: DEFAULT_PNG_SIZE,
             stroke_snapshot: None,
             stroke_changed: false,
@@ -1015,7 +1012,7 @@ impl GridMarkApp {
             .set_file_name("logo.svg")
             .save_file()
         {
-            let opts: SvgExportOptions = self.export_opts;
+            let opts: SvgExportOptions = self.doc.export;
             match export_svg_to_file_with_options(&self.doc, &self.cache.cells, opts, &path) {
                 Ok(()) => {
                     self.status_message = Some(format!(
@@ -1033,7 +1030,7 @@ impl GridMarkApp {
     }
 
     fn copy_svg_to_clipboard(&mut self, ctx: &egui::Context) {
-        let opts: SvgExportOptions = self.export_opts;
+        let opts: SvgExportOptions = self.doc.export;
         let svg = render_svg_from_cells_with_options(&self.doc, &self.cache.cells, opts);
         ctx.copy_text(svg);
         self.status_message = Some("SVG をクリップボードへコピーしました".to_string());
@@ -1045,7 +1042,7 @@ impl GridMarkApp {
             &self.doc,
             &self.cache.cells,
             self.png_size,
-            &self.export_opts,
+            &self.doc.export,
         )
         .and_then(|bytes| {
             image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
@@ -1091,7 +1088,7 @@ impl GridMarkApp {
                 &self.doc,
                 &self.cache.cells,
                 self.png_size,
-                &self.export_opts,
+                &self.doc.export,
                 &path,
             ) {
                 Ok(()) => {
@@ -1117,7 +1114,7 @@ impl GridMarkApp {
         else {
             return;
         };
-        match export_favicon_set(&self.doc, &self.cache.cells, &self.export_opts, &dir) {
+        match export_favicon_set(&self.doc, &self.cache.cells, &self.doc.export, &dir) {
             Ok(files) => {
                 self.status_message = Some(format!(
                     "favicon セット（{} ファイル）を書き出しました",
@@ -1688,12 +1685,13 @@ impl eframe::App for GridMarkApp {
         let prev_grid = self.doc.grid.clone();
         let prev_symmetry = self.doc.symmetry;
         let prev_background = self.doc.background;
+        let prev_export = self.doc.export;
         let finish_preview_tex = self.export_preview_cache.texture_id(
             &ctx,
             self.doc_rev,
             &self.doc,
             &self.cache.cells,
-            &self.export_opts,
+            &self.doc.export,
         );
 
         let panel_actions = egui::Panel::right("control_panel")
@@ -1713,7 +1711,6 @@ impl eframe::App for GridMarkApp {
                     custom_palette_name: &mut self.custom_palette_name,
                     tool: &mut self.tool,
                     show_grid_lines: &mut self.show_grid_lines,
-                    export_opts: &mut self.export_opts,
                     recent_colors: &self.settings.recent_colors,
                     brush_size: self.settings.brush_size(),
                     eraser_size: self.settings.eraser_size(),
@@ -1756,6 +1753,15 @@ impl eframe::App for GridMarkApp {
             }
         } else if !panel_actions.density_dragging {
             self.density_session = None;
+        }
+        if self.doc.export != prev_export {
+            self.mark_dirty();
+        }
+        if panel_actions.clear_corner_overrides && !self.doc.corner_overrides.is_empty() {
+            self.history.push(self.doc.clone());
+            self.doc.corner_overrides.clear();
+            self.mark_dirty();
+            self.status_message = Some("個別の角丸設定をすべてリセットしました".to_string());
         }
         if let Some((from_hex, to_hex)) = panel_actions.replace_color {
             let prev = self.doc.clone();
@@ -2053,7 +2059,7 @@ impl eframe::App for GridMarkApp {
                 self.doc_rev,
                 &self.doc,
                 &self.cache.cells,
-                &self.export_opts,
+                &self.doc.export,
             );
             show_preview_window(&ctx, &mut self.preview_window, tex);
         }

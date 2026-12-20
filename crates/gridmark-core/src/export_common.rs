@@ -1,7 +1,8 @@
-//! SVG / PNG 共通の書き出し設定（同色結合・余白トリム・パディング・セル間の隙間）。
+//! SVG / PNG 共通の書き出し設定（同色結合・余白トリム・パディング・セル間の隙間・フィレット・面取り）。
 
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::float::simplify::SimplifyShape;
+use serde::{Deserialize, Serialize};
 
 use crate::CANVAS_SIZE;
 use crate::document::Document;
@@ -12,22 +13,90 @@ use crate::grids::Cell;
 pub const MAX_GAP: f64 = 0.4;
 /// パディングの上限（内容の一辺に対する割合）。
 pub const MAX_PADDING: f64 = 0.5;
-/// 角丸の上限（代表的なセルの一辺に対する割合）。
-pub const MAX_CORNER: f64 = 0.5;
+/// 角丸・フィレットの上限（代表的なセルの一辺に対する倍率、最大 4 セル分）。
+pub const MAX_CORNER: f64 = 4.0;
 
-/// 書き出しオプション。
-#[derive(Debug, Clone, Copy, PartialEq)]
+fn default_true() -> bool {
+    true
+}
+
+fn default_padding() -> f64 {
+    0.1
+}
+
+/// 角の加工形状（フィレット＝真円弧 / チャンファー＝斜め面取り）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CornerStyle {
+    #[default]
+    Round,
+    Chamfer,
+}
+
+impl CornerStyle {
+    pub const ALL: [CornerStyle; 2] = [CornerStyle::Round, CornerStyle::Chamfer];
+}
+
+/// 角丸・フィレットを適用する対象の角。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CornerTarget {
+    /// 外角・内角の両方。
+    #[default]
+    Both,
+    /// 外角（凸・出っ張り）のみ。
+    Outer,
+    /// 内角（凹・くぼみ・穴の角）のみ。
+    Inner,
+}
+
+impl CornerTarget {
+    pub const ALL: [CornerTarget; 3] = [
+        CornerTarget::Both,
+        CornerTarget::Outer,
+        CornerTarget::Inner,
+    ];
+}
+
+/// 特定の頂点（角）に対する個別フィレット指定（キャンバス論理座標）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CornerOverride {
+    pub x: f64,
+    pub y: f64,
+    /// 代表的なセルの一辺に対するフィレット半径倍率（0.0 は直角固定、最大 `MAX_CORNER`）。
+    pub radius: f64,
+    /// 個別の形状指定（省略時は文書全体の `corner_style` に従う）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<CornerStyle>,
+}
+
+/// 書き出しオプション（文書 JSON にも保存される）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ExportOptions {
-    /// true の場合、同色の隣接セルをブーリアンユニオンで 1 形状（`<path>`）へ結合する（SVG のみ）。
+    /// true の場合、同色の隣接セルをブーリアンユニオンで 1 形状へ結合する（SVG / PNG 共通）。
+    #[serde(default = "default_true")]
     pub merge_same_color: bool,
     /// true の場合、塗られた範囲に合わせて正方形に切り抜く。
+    #[serde(default)]
     pub trim: bool,
     /// トリム時に四辺へ足す余白（内容の一辺に対する割合、0.0〜0.5）。
+    #[serde(default = "default_padding")]
     pub padding: f64,
     /// セル間の隙間（各セルを重心へ縮める割合、0.0〜0.4）。
+    #[serde(default)]
     pub gap: f64,
-    /// 角丸の半径（代表的なセルの一辺に対する割合、0.0〜0.5）。結合後の輪郭の角を丸める。
+    /// 角丸・フィレットの半径（代表的なセルの一辺に対する倍率、0.0〜4.0）。
+    #[serde(default)]
     pub corner: f64,
+    /// 角の加工形状（丸 / 面取り）。
+    #[serde(default)]
+    pub corner_style: CornerStyle,
+    /// 角加工の対象（両方 / 外角のみ / 内角のみ）。
+    #[serde(default)]
+    pub corner_target: CornerTarget,
+    /// SVG 書き出し時に表示中レイヤーごとに `<g>` でグループ分けするか。
+    #[serde(default)]
+    pub layer_groups: bool,
 }
 
 impl Default for ExportOptions {
@@ -35,10 +104,19 @@ impl Default for ExportOptions {
         Self {
             merge_same_color: true,
             trim: false,
-            padding: 0.1,
+            padding: default_padding(),
             gap: 0.0,
             corner: 0.0,
+            corner_style: CornerStyle::Round,
+            corner_target: CornerTarget::Both,
+            layer_groups: false,
         }
+    }
+}
+
+impl ExportOptions {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -102,7 +180,57 @@ pub fn cell_shape(points: &[Point], gap: f64) -> Vec<Point> {
         .collect()
 }
 
+/// 同一直線上にある冗長な中間頂点を除去する（大半径フィレットが長い辺をまたげるようにするため）。
+pub fn simplify_collinear(contour: &[Point]) -> Vec<Point> {
+    let mut pts: Vec<Point> = Vec::with_capacity(contour.len());
+    for &p in contour {
+        if pts
+            .last()
+            .is_none_or(|&prev| (p[0] - prev[0]).hypot(p[1] - prev[1]) > 1e-6)
+        {
+            pts.push(p);
+        }
+    }
+    while pts.len() >= 2 {
+        let a = pts[0];
+        let b = *pts.last().unwrap();
+        if (a[0] - b[0]).hypot(a[1] - b[1]) <= 1e-6 {
+            pts.pop();
+        } else {
+            break;
+        }
+    }
+    if pts.len() < 3 {
+        return pts;
+    }
+
+    let mut out = Vec::with_capacity(pts.len());
+    let n = pts.len();
+    for i in 0..n {
+        let prev = pts[(i + n - 1) % n];
+        let cur = pts[i];
+        let next = pts[(i + 1) % n];
+        let u = [cur[0] - prev[0], cur[1] - prev[1]];
+        let v = [next[0] - cur[0], next[1] - cur[1]];
+        let lu = u[0].hypot(u[1]);
+        let lv = v[0].hypot(v[1]);
+        if lu < 1e-6 || lv < 1e-6 {
+            continue;
+        }
+        let cross = (u[0] * v[1] - u[1] * v[0]) / (lu * lv);
+        let dot = (u[0] * v[0] + u[1] * v[1]) / (lu * lv);
+        // ほぼ一直線（角度差 < 約 0.3°）の中間頂点は省略
+        if cross.abs() < 5e-3 && dot > 0.0 {
+            continue;
+        }
+        out.push(cur);
+    }
+    if out.len() >= 3 { out } else { pts }
+}
+
 /// 任意のポリゴン群を `i_overlay` でユニオン結合し、輪郭の集合（形状 -> 輪郭 -> 頂点列）を返す。
+///
+/// 同一直線上の冗長な頂点も除去して返す。
 pub fn union_polygons(polys: Vec<Vec<Point>>) -> Vec<Vec<Vec<Point>>> {
     let mut contours: Vec<Vec<Point>> = Vec::with_capacity(polys.len());
     for mut pts in polys {
@@ -118,7 +246,15 @@ pub fn union_polygons(polys: Vec<Vec<Point>>) -> Vec<Vec<Vec<Point>>> {
     if contours.is_empty() {
         return Vec::new();
     }
-    contours.simplify_shape(FillRule::NonZero)
+    let mut shapes = contours.simplify_shape(FillRule::NonZero);
+    for shape in &mut shapes {
+        for contour in shape.iter_mut() {
+            *contour = simplify_collinear(contour);
+        }
+        shape.retain(|c| c.len() >= 3);
+    }
+    shapes.retain(|s| !s.is_empty());
+    shapes
 }
 
 /// 書き出し用のパス命令。
@@ -128,6 +264,8 @@ pub enum PathCmd {
     LineTo(Point),
     /// 2 次ベジェ曲線（制御点, 終点）。
     QuadTo(Point, Point),
+    /// 3 次ベジェ曲線（制御点1, 制御点2, 終点）。真円フィレットに使用。
+    CubicTo(Point, Point, Point),
     Close,
 }
 
@@ -136,16 +274,47 @@ pub fn typical_cell_size(cells: &[Cell]) -> f64 {
     crate::selection::typical_cell_size(cells)
 }
 
-/// 閉じた輪郭を、各頂点で半径 `radius` の角丸にしたパス命令列へ変換する。
+/// 個別頂点オーバーライドのヒット判定距離。
+pub fn corner_override_tolerance(cell_size: f64) -> f64 {
+    (cell_size * 0.25).clamp(2.0, 24.0)
+}
+
+/// 指定座標に最も近い個別オーバーライドを返す。
+pub fn find_corner_override(
+    overrides: &[CornerOverride],
+    pt: Point,
+    cell_size: f64,
+) -> Option<&CornerOverride> {
+    let tol = corner_override_tolerance(cell_size);
+    let tol_sq = tol * tol;
+    overrides
+        .iter()
+        .filter_map(|ov| {
+            let d2 = (ov.x - pt[0]).powi(2) + (ov.y - pt[1]).powi(2);
+            (d2 <= tol_sq).then_some((ov, d2))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(ov, _)| ov)
+}
+
+/// 閉じた輪郭を、指定の半径・形状・対象・個別オーバーライドに従ってフィレット／面取りしたパス命令列へ変換する。
 ///
-/// 丸めの長さは隣接辺の半分までに制限するため、短い辺が多い輪郭でも破綻しない。
-/// `radius` が 0 以下なら折れ線のまま返す。
-pub fn contour_path(contour: &[Point], radius: f64) -> Vec<PathCmd> {
+/// 隣接する2頂点の接線距離の合計が辺の長さを超える場合は比率で自動縮小するため、
+/// 大きな半径を指定しても輪郭が自己交差して破綻しない。
+pub fn contour_path_styled(
+    contour: &[Point],
+    default_radius: f64,
+    default_style: CornerStyle,
+    target: CornerTarget,
+    cell_size: f64,
+    overrides: &[CornerOverride],
+) -> Vec<PathCmd> {
     let n = contour.len();
     if n < 3 {
         return Vec::new();
     }
-    if radius <= 0.0 {
+    let has_any = default_radius > 0.0 || !overrides.is_empty();
+    if !has_any {
         let mut cmds = Vec::with_capacity(n + 1);
         cmds.push(PathCmd::MoveTo(contour[0]));
         cmds.extend(contour[1..].iter().map(|&p| PathCmd::LineTo(p)));
@@ -153,30 +322,234 @@ pub fn contour_path(contour: &[Point], radius: f64) -> Vec<PathCmd> {
         return cmds;
     }
 
-    let toward = |from: Point, to: Point, dist: f64| -> Point {
-        let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
-        let len = (dx * dx + dy * dy).sqrt();
-        if len < 1e-12 {
-            return from;
-        }
-        let t = (dist / len).min(0.5);
-        [from[0] + dx * t, from[1] + dy * t]
-    };
+    // 各辺の長さ（edge_len[i] = dist(contour[i], contour[i+1])）
+    let mut edge_len = vec![0.0f64; n];
+    for i in 0..n {
+        let a = contour[i];
+        let b = contour[(i + 1) % n];
+        edge_len[i] = (b[0] - a[0]).hypot(b[1] - a[1]);
+    }
 
-    let mut cmds = Vec::with_capacity(n * 2 + 2);
+    // パス 1: 各頂点の希望接線距離 d、有効ななす角 theta、スタイルを決定
+    let mut desired_d = vec![0.0f64; n];
+    let mut half_tan = vec![1.0f64; n];
+    let mut corner_theta = vec![std::f64::consts::PI; n];
+    let mut styles = vec![default_style; n];
+    let mut dir_prevs = vec![[0.0, 0.0]; n];
+    let mut dir_nexts = vec![[0.0, 0.0]; n];
+
     for i in 0..n {
         let prev = contour[(i + n - 1) % n];
         let cur = contour[i];
         let next = contour[(i + 1) % n];
-        let a = toward(cur, prev, radius);
-        let b = toward(cur, next, radius);
+        let lp = edge_len[(i + n - 1) % n];
+        let ln = edge_len[i];
+        if lp < 1e-9 || ln < 1e-9 {
+            continue;
+        }
+        // 画面座標系（X右・Y下）では外輪郭が正面積（CW）、穴が負面積（CCW）。
+        // どちらも u = cur - prev, v = next - cur の外積 u×v > 0 が外角（凸）、u×v < 0 が内角（凹）。
+        let u = [cur[0] - prev[0], cur[1] - prev[1]];
+        let v = [next[0] - cur[0], next[1] - cur[1]];
+        let cross = u[0] * v[1] - u[1] * v[0];
+
+        let dp = [(prev[0] - cur[0]) / lp, (prev[1] - cur[1]) / lp];
+        let dn = [(next[0] - cur[0]) / ln, (next[1] - cur[1]) / ln];
+        dir_prevs[i] = dp;
+        dir_nexts[i] = dn;
+
+        let dot = (dp[0] * dn[0] + dp[1] * dn[1]).clamp(-1.0, 1.0);
+        let theta = dot.acos();
+        // ほぼ直線（178°以上）または折り返し（2°以下）は加工しない
+        if theta > std::f64::consts::PI - 0.035 || theta < 0.035 {
+            continue;
+        }
+
+        let (r, style) = if let Some(ov) = find_corner_override(overrides, cur, cell_size) {
+            (
+                ov.radius.clamp(0.0, MAX_CORNER) * cell_size,
+                ov.style.unwrap_or(default_style),
+            )
+        } else {
+            let is_outer = cross > 0.0;
+            let matches_target = match target {
+                CornerTarget::Both => true,
+                CornerTarget::Outer => is_outer,
+                CornerTarget::Inner => !is_outer,
+            };
+            if !matches_target || default_radius <= 0.0 {
+                continue;
+            }
+            (default_radius, default_style)
+        };
+
+        if r <= 1e-6 {
+            continue;
+        }
+        let t = (theta * 0.5).tan();
+        if t < 1e-6 {
+            continue;
+        }
+        desired_d[i] = r / t;
+        half_tan[i] = t;
+        corner_theta[i] = theta;
+        styles[i] = style;
+    }
+
+    // パス 2: 隣接する2頂点が同じ辺上で重ならないよう各辺ごとに接線距離をクランプ
+    let mut actual_d = desired_d.clone();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let sum = desired_d[i] + desired_d[j];
+        let max_len = edge_len[i];
+        if sum > max_len && sum > 1e-9 {
+            let scale = max_len / sum;
+            actual_d[i] = actual_d[i].min(desired_d[i] * scale);
+            actual_d[j] = actual_d[j].min(desired_d[j] * scale);
+        }
+    }
+
+    // パス 3: パス命令列の組み立て
+    let mut cmds = Vec::with_capacity(n * 2 + 2);
+    for i in 0..n {
+        let cur = contour[i];
+        let d = actual_d[i];
+        if d <= 1e-6 {
+            if i == 0 {
+                cmds.push(PathCmd::MoveTo(cur));
+            } else {
+                cmds.push(PathCmd::LineTo(cur));
+            }
+            continue;
+        }
+        let dp = dir_prevs[i];
+        let dn = dir_nexts[i];
+        let a = [cur[0] + dp[0] * d, cur[1] + dp[1] * d];
+        let b = [cur[0] + dn[0] * d, cur[1] + dn[1] * d];
+
         if i == 0 {
             cmds.push(PathCmd::MoveTo(a));
         } else {
             cmds.push(PathCmd::LineTo(a));
         }
-        cmds.push(PathCmd::QuadTo(cur, b));
+
+        match styles[i] {
+            CornerStyle::Chamfer => {
+                cmds.push(PathCmd::LineTo(b));
+            }
+            CornerStyle::Round => {
+                // 真円アークの 3 次ベジェ近似: h = r_eff * (4/3) * tan(alpha / 4)
+                let alpha = std::f64::consts::PI - corner_theta[i];
+                let r_eff = d * half_tan[i];
+                let h = (r_eff * (4.0 / 3.0) * (alpha * 0.25).tan()).min(d);
+                let c1 = [a[0] - dp[0] * h, a[1] - dp[1] * h];
+                let c2 = [b[0] - dn[0] * h, b[1] - dn[1] * h];
+                cmds.push(PathCmd::CubicTo(c1, c2, b));
+            }
+        }
     }
     cmds.push(PathCmd::Close);
     cmds
+}
+
+/// 閉じた輪郭を、各頂点で半径 `radius` の角丸にしたパス命令列へ変換する（従来 API 互換）。
+pub fn contour_path(contour: &[Point], radius: f64) -> Vec<PathCmd> {
+    contour_path_styled(
+        contour,
+        radius,
+        CornerStyle::Round,
+        CornerTarget::Both,
+        1.0,
+        &[],
+    )
+}
+
+/// フィレットツールでキャンバス上に表示・編集する角（頂点）の情報。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FilletCorner {
+    pub point: Point,
+    pub is_outer: bool,
+    /// 現在適用されている半径倍率（セル一辺に対する倍率）。
+    pub effective_radius: f64,
+    /// 個別オーバーライドが設定されているか。
+    pub has_override: bool,
+    pub style: CornerStyle,
+}
+
+/// 現在の文書の結合輪郭から、フィレット対象となる角の一覧を収集する。
+pub fn collect_fillet_corners(
+    doc: &Document,
+    cells: &[Cell],
+    options: &ExportOptions,
+) -> Vec<FilletCorner> {
+    let fills = doc.visible_fills();
+    let cell_size = typical_cell_size(cells);
+    let mut grouped: std::collections::BTreeMap<&str, Vec<&Cell>> =
+        std::collections::BTreeMap::new();
+    for cell in cells {
+        if let Some(hex) = fills.get(&cell.id) {
+            grouped.entry(hex.as_str()).or_default().push(cell);
+        }
+    }
+
+    let mut out: Vec<FilletCorner> = Vec::new();
+    for (_hex, group_cells) in grouped {
+        let polys: Vec<Vec<Point>> = group_cells
+            .iter()
+            .map(|c| cell_shape(&c.points, options.gap))
+            .collect();
+        let shapes = if options.merge_same_color {
+            union_polygons(polys)
+        } else {
+            vec![polys]
+        };
+        for shape in shapes {
+            for contour in shape {
+                let n = contour.len();
+                if n < 3 {
+                    continue;
+                }
+                for i in 0..n {
+                    let prev = contour[(i + n - 1) % n];
+                    let cur = contour[i];
+                    let next = contour[(i + 1) % n];
+                    let u = [cur[0] - prev[0], cur[1] - prev[1]];
+                    let v = [next[0] - cur[0], next[1] - cur[1]];
+                    let cross = u[0] * v[1] - u[1] * v[0];
+                    let is_outer = cross > 0.0;
+
+                    // 既存の角とほぼ同一点なら重複追加しない
+                    if out
+                        .iter()
+                        .any(|c| (c.point[0] - cur[0]).hypot(c.point[1] - cur[1]) < 1.0)
+                    {
+                        continue;
+                    }
+                    let ov = find_corner_override(&doc.corner_overrides, cur, cell_size);
+                    let (effective_radius, style, has_override) = if let Some(ov) = ov {
+                        (ov.radius, ov.style.unwrap_or(options.corner_style), true)
+                    } else {
+                        let active = match options.corner_target {
+                            CornerTarget::Both => true,
+                            CornerTarget::Outer => is_outer,
+                            CornerTarget::Inner => !is_outer,
+                        };
+                        (
+                            if active { options.corner } else { 0.0 },
+                            options.corner_style,
+                            false,
+                        )
+                    };
+                    out.push(FilletCorner {
+                        point: cur,
+                        is_outer,
+                        effective_radius,
+                        has_override,
+                        style,
+                    });
+                }
+            }
+        }
+    }
+    out
 }

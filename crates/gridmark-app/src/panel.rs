@@ -5,7 +5,9 @@ use eframe::egui::{self, Color32, Mesh, Pos2, Shape, Stroke, Vec2};
 use gridmark_core::CANVAS_SIZE;
 use gridmark_core::brush::{MAX_BRUSH_SIZE, MIN_BRUSH_SIZE};
 use gridmark_core::document::{Background, Document, MAX_LAYERS, Symmetry};
-use gridmark_core::export_common::{ExportOptions, MAX_CORNER, MAX_GAP, MAX_PADDING};
+use gridmark_core::export_common::{
+    CornerStyle, CornerTarget, MAX_CORNER, MAX_GAP, MAX_PADDING,
+};
 use gridmark_core::geometry::{CellRenderMesh, format_hex_color, parse_hex_color};
 use gridmark_core::grids::{Cell, GridParams, GridType};
 
@@ -128,6 +130,7 @@ pub struct PanelActions {
     pub clear_underlay: bool,
     /// 自動グリッド化（max_colors, ignore_white_bg, use_palette）。
     pub trace_underlay: Option<(usize, bool, bool)>,
+    pub clear_corner_overrides: bool,
 }
 
 pub const PNG_SIZES: [u32; 4] = [512, 1024, 2048, 4096];
@@ -151,7 +154,6 @@ pub struct PanelState<'a> {
     pub brush_size: u8,
     pub eraser_size: u8,
     pub show_grid_lines: &'a mut bool,
-    pub export_opts: &'a mut ExportOptions,
     pub recent_colors: &'a [[u8; 3]],
     pub selection_len: usize,
     pub underlay: Option<&'a mut Underlay>,
@@ -750,10 +752,17 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
 
         // 8. 書き出し
         section_heading(ui, i18n::SEC_EXPORT);
-        ui.checkbox(&mut state.export_opts.merge_same_color, i18n::LABEL_MERGE_SVG);
-        ui.checkbox(&mut state.export_opts.trim, i18n::LABEL_TRIM);
-        ui.add_enabled_ui(state.export_opts.trim, |ui| {
-            let mut pct = (state.export_opts.padding * 100.0).round() as u32;
+        ui.checkbox(&mut state.doc.export.merge_same_color, i18n::LABEL_MERGE_SVG);
+        if state.doc.layer_count() > 1 {
+            ui.checkbox(
+                &mut state.doc.export.layer_groups,
+                "SVG をレイヤーごとに分ける",
+            )
+            .on_hover_text("表示中のレイヤーごとに <g id=\"layer-N\"> でグループ分けして出力します");
+        }
+        ui.checkbox(&mut state.doc.export.trim, i18n::LABEL_TRIM);
+        ui.add_enabled_ui(state.doc.export.trim, |ui| {
+            let mut pct = (state.doc.export.padding * 100.0).round() as u32;
             if ui
                 .add(
                     egui::Slider::new(&mut pct, 0..=(MAX_PADDING * 100.0) as u32)
@@ -762,21 +771,63 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
                 )
                 .changed()
             {
-                state.export_opts.padding = pct as f64 / 100.0;
+                state.doc.export.padding = pct as f64 / 100.0;
             }
         });
-        let mut corner_pct = (state.export_opts.corner * 100.0).round() as u32;
+        let mut corner_pct = (state.doc.export.corner * 100.0).round() as u32;
         if ui
             .add(
                 egui::Slider::new(&mut corner_pct, 0..=(MAX_CORNER * 100.0) as u32)
                     .suffix("%")
                     .text(i18n::LABEL_CORNER),
             )
+            .on_hover_text("結合された図形の角を丸める／面取りする大きさ（100% = 1マス分、最大 400%）")
             .changed()
         {
-            state.export_opts.corner = corner_pct as f64 / 100.0;
+            state.doc.export.corner = corner_pct as f64 / 100.0;
         }
-        let mut gap_pct = (state.export_opts.gap * 100.0).round() as u32;
+        if state.doc.export.corner > 0.0 || !state.doc.corner_overrides.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.small("形状:");
+                ui.selectable_value(
+                    &mut state.doc.export.corner_style,
+                    CornerStyle::Round,
+                    "角丸 (R)",
+                );
+                ui.selectable_value(
+                    &mut state.doc.export.corner_style,
+                    CornerStyle::Chamfer,
+                    "面取り (C)",
+                );
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.small("対象:");
+                ui.selectable_value(
+                    &mut state.doc.export.corner_target,
+                    CornerTarget::Both,
+                    "すべて",
+                );
+                ui.selectable_value(
+                    &mut state.doc.export.corner_target,
+                    CornerTarget::Outer,
+                    "外角のみ",
+                );
+                ui.selectable_value(
+                    &mut state.doc.export.corner_target,
+                    CornerTarget::Inner,
+                    "内角のみ",
+                );
+            });
+        }
+        if !state.doc.corner_overrides.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.small(format!("個別指定: {} 箇所", state.doc.corner_overrides.len()));
+                if ui.small_button("すべてリセット").clicked() {
+                    actions.clear_corner_overrides = true;
+                }
+            });
+        }
+        let mut gap_pct = (state.doc.export.gap * 100.0).round() as u32;
         if ui
             .add(
                 egui::Slider::new(&mut gap_pct, 0..=(MAX_GAP * 100.0) as u32)
@@ -785,7 +836,7 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
             )
             .changed()
         {
-            state.export_opts.gap = gap_pct as f64 / 100.0;
+            state.doc.export.gap = gap_pct as f64 / 100.0;
         }
         ui.horizontal_wrapped(|ui| {
             ui.small(i18n::LABEL_PNG_SIZE);

@@ -8,7 +8,7 @@ use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
 
 use crate::document::{Background, Document};
 use crate::export_common::{
-    ExportOptions, MAX_CORNER, PathCmd, cell_shape, contour_path, export_view_box,
+    ExportOptions, MAX_CORNER, PathCmd, cell_shape, contour_path_styled, export_view_box,
     typical_cell_size, union_polygons,
 };
 use crate::geometry::parse_hex_color;
@@ -54,7 +54,8 @@ fn render_pixmap_with_options(
         Pixmap::new(size, size).ok_or_else(|| "PNG バッファの確保に失敗しました".to_string())?;
 
     let vb = export_view_box(doc, cells, options);
-    let radius = options.corner.clamp(0.0, MAX_CORNER) * typical_cell_size(cells);
+    let cell_size = typical_cell_size(cells);
+    let radius = options.corner.clamp(0.0, MAX_CORNER) * cell_size;
     let scale = (size as f64 / vb.side) as f32;
     let transform = Transform::from_row(
         scale,
@@ -99,15 +100,15 @@ fn render_pixmap_with_options(
             let mut pb = PathBuilder::new();
             for shape in &shapes {
                 for contour in shape {
-                    for cmd in contour_path(contour, radius) {
-                        match cmd {
-                            PathCmd::MoveTo(p) => pb.move_to(p[0] as f32, p[1] as f32),
-                            PathCmd::LineTo(p) => pb.line_to(p[0] as f32, p[1] as f32),
-                            PathCmd::QuadTo(c, p) => {
-                                pb.quad_to(c[0] as f32, c[1] as f32, p[0] as f32, p[1] as f32)
-                            }
-                            PathCmd::Close => pb.close(),
-                        }
+                    for cmd in contour_path_styled(
+                        contour,
+                        radius,
+                        options.corner_style,
+                        options.corner_target,
+                        cell_size,
+                        &doc.corner_overrides,
+                    ) {
+                        push_path_cmd(&mut pb, cmd);
                     }
                 }
             }
@@ -133,15 +134,15 @@ fn render_pixmap_with_options(
             let pts = cell_shape(&cell.points, options.gap);
 
             let mut pb = PathBuilder::new();
-            for cmd in contour_path(&pts, radius) {
-                match cmd {
-                    PathCmd::MoveTo(p) => pb.move_to(p[0] as f32, p[1] as f32),
-                    PathCmd::LineTo(p) => pb.line_to(p[0] as f32, p[1] as f32),
-                    PathCmd::QuadTo(c, p) => {
-                        pb.quad_to(c[0] as f32, c[1] as f32, p[0] as f32, p[1] as f32)
-                    }
-                    PathCmd::Close => pb.close(),
-                }
+            for cmd in contour_path_styled(
+                &pts,
+                radius,
+                options.corner_style,
+                options.corner_target,
+                cell_size,
+                &doc.corner_overrides,
+            ) {
+                push_path_cmd(&mut pb, cmd);
             }
 
             let Some(path) = pb.finish() else {
@@ -157,6 +158,23 @@ fn render_pixmap_with_options(
     }
 
     Ok(pixmap)
+}
+
+fn push_path_cmd(pb: &mut PathBuilder, cmd: PathCmd) {
+    match cmd {
+        PathCmd::MoveTo(p) => pb.move_to(p[0] as f32, p[1] as f32),
+        PathCmd::LineTo(p) => pb.line_to(p[0] as f32, p[1] as f32),
+        PathCmd::QuadTo(c, p) => pb.quad_to(c[0] as f32, c[1] as f32, p[0] as f32, p[1] as f32),
+        PathCmd::CubicTo(c1, c2, p) => pb.cubic_to(
+            c1[0] as f32,
+            c1[1] as f32,
+            c2[0] as f32,
+            c2[1] as f32,
+            p[0] as f32,
+            p[1] as f32,
+        ),
+        PathCmd::Close => pb.close(),
+    }
 }
 
 /// ドキュメントとセル配列から PNG バイト列を生成する（オプション指定あり）。

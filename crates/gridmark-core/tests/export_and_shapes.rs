@@ -239,3 +239,83 @@ fn png_merged_corner_rounds_outer_contour_not_individual_cells() {
             .unwrap();
     assert_eq!(split[mid + 3], 0, "非結合時はセル単位で角が丸まる");
 }
+
+#[test]
+fn fillet_round_chamfer_target_overrides_and_layer_groups() {
+    use gridmark_core::export_common::{CornerStyle, CornerTarget, collect_fillet_corners};
+    use gridmark_core::export_svg::render_svg_from_cells_with_options;
+
+    // L 字図形（外角 5 個・内角 1 個）を 4x4 グリッド上に作る
+    let mut doc = Document {
+        grid: GridParams {
+            grid_type: GridType::Square,
+            density: 4,
+        },
+        ..Document::default()
+    };
+    for id in ["s-0-0", "s-1-0", "s-2-0", "s-2-1", "s-2-2"] {
+        doc.fills.insert(id.into(), "#2563eb".into());
+    }
+    let cells = generate_cells(&doc.grid);
+
+    // 1. 真円フィレット（CubicTo -> SVG 'C' コマンド）
+    let opts_round = ExportOptions {
+        merge_same_color: true,
+        corner: 0.4,
+        corner_style: CornerStyle::Round,
+        corner_target: CornerTarget::Both,
+        ..ExportOptions::default()
+    };
+    let svg_round = render_svg_from_cells_with_options(&doc, &cells, opts_round);
+    assert!(svg_round.contains(" C"), "真円フィレットは 3 次ベジェ C を出力する");
+
+    // 2. 面取り（Chamfer）は曲線コマンドを出さず直線でカットする
+    let opts_chamfer = ExportOptions {
+        corner_style: CornerStyle::Chamfer,
+        ..opts_round
+    };
+    let svg_chamfer = render_svg_from_cells_with_options(&doc, &cells, opts_chamfer);
+    assert!(!svg_chamfer.contains(" C") && !svg_chamfer.contains(" Q"));
+
+    // 3. 外角のみ vs 内角のみ（L 字には外角 5、内角 1 がある）
+    let corners_outer = collect_fillet_corners(
+        &doc,
+        &cells,
+        &ExportOptions {
+            corner_target: CornerTarget::Outer,
+            ..opts_round
+        },
+    );
+    assert_eq!(corners_outer.iter().filter(|c| c.is_outer).count(), 5);
+    assert_eq!(corners_outer.iter().filter(|c| !c.is_outer).count(), 1);
+    assert!(
+        corners_outer
+            .iter()
+            .filter(|c| !c.is_outer)
+            .all(|c| c.effective_radius == 0.0),
+        "Outer 指定時は内角の有効半径が 0"
+    );
+
+    // 4. 個別オーバーライドの保存＆復元（Document JSON 往復）
+    let inner_pt = corners_outer.iter().find(|c| !c.is_outer).unwrap().point;
+    doc.export = ExportOptions {
+        corner: 0.25,
+        corner_style: CornerStyle::Round,
+        corner_target: CornerTarget::Outer,
+        layer_groups: true,
+        ..ExportOptions::default()
+    };
+    doc.set_corner_override(inner_pt, 1.5, Some(CornerStyle::Chamfer), 250.0);
+    let json = doc.to_json_pretty().unwrap();
+    let restored = Document::from_json_str(&json).unwrap();
+    assert_eq!(restored.export, doc.export);
+    assert_eq!(restored.corner_overrides.len(), 1);
+    assert_eq!(restored.corner_overrides[0].style, Some(CornerStyle::Chamfer));
+
+    // 5. SVG レイヤー別グループ出力
+    doc.add_layer();
+    doc.fills.insert("s-0-3".into(), "#ef4444".into());
+    let svg_layers = render_svg_from_cells_with_options(&doc, &cells, doc.export);
+    assert!(svg_layers.contains(r#"<g id="layer-0""#));
+    assert!(svg_layers.contains(r#"<g id="layer-1""#));
+}

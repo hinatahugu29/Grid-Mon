@@ -182,7 +182,7 @@ fn rounded_corners_emit_curves_in_svg_and_png() {
     let cmds = contour_path(&square, 20.0);
     assert_eq!(
         cmds.iter()
-            .filter(|c| matches!(c, PathCmd::QuadTo(..)))
+            .filter(|c| matches!(c, PathCmd::CubicTo(..)))
             .count(),
         4
     );
@@ -215,7 +215,7 @@ fn rounded_corners_emit_curves_in_svg_and_png() {
                 ..opts
             },
         );
-        assert_eq!(svg.matches('Q').count(), 4, "{svg}");
+        assert_eq!(svg.matches('C').count(), 4, "{svg}");
     }
     let png = render_png_bytes_with_options(&doc, &cells, 64, &opts).unwrap();
     assert_eq!(&png[0..4], &[137, 80, 78, 71]);

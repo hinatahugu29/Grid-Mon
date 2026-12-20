@@ -10,13 +10,15 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
 use gridmark_core::document::{Background, Document, History, Symmetry};
+use gridmark_core::export_common::{CornerStyle, CornerTarget};
 use gridmark_core::grids::{GridParams, GridType};
 use gridmark_core::script::{Recipe, apply_recipe};
 use serde_json::{Value, json};
 
 use crate::common::{
-    ExportSettings, GUIDE, TraceRequest, base64, base64_decode, decode_image, export_png,
-    export_svg, load_image, parse_palette, render_png, report_text, summary, trace_into,
+    ExportSettings, GUIDE, TraceRequest, base64, base64_decode, decode_image, export_favicon,
+    export_png, export_svg, load_image, parse_palette, render_png, report_text, summary,
+    trace_into,
 };
 
 const SUPPORTED_PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -147,6 +149,8 @@ fn tool_list() -> Value {
     let grid_types = enum_values(&GridType::ALL);
     let symmetries = enum_values(&Symmetry::ALL);
     let backgrounds = enum_values(&Background::ALL);
+    let corner_styles = enum_values(&CornerStyle::ALL);
+    let corner_targets = enum_values(&CornerTarget::ALL);
     json!([
         {
             "name": "get_guide",
@@ -202,7 +206,13 @@ fn tool_list() -> Value {
             "description": "作業中の文書のプレビュー画像（PNG）と要約を返す。",
             "inputSchema": {"type": "object", "properties": {
                 "size": {"type": "integer", "minimum": 64, "maximum": 2048, "description": "一辺のピクセル数（既定 512）"},
-                "trim": {"type": "boolean", "description": "塗った範囲に合わせて切り抜く"}
+                "trim": {"type": "boolean", "description": "塗った範囲に合わせて切り抜く"},
+                "padding": {"type": "number", "minimum": 0.0, "maximum": 0.5, "description": "トリム時の余白割合"},
+                "corner": {"type": "number", "minimum": 0.0, "maximum": 4.0, "description": "角丸・フィレット半径（セル一辺に対する倍率）"},
+                "corner_style": {"type": "string", "enum": corner_styles, "description": "角の形状（round / chamfer）"},
+                "corner_target": {"type": "string", "enum": corner_targets, "description": "角の対象（both / outer / inner）"},
+                "gap": {"type": "number", "minimum": 0.0, "maximum": 0.4, "description": "セル間の隙間割合"},
+                "merge_same_color": {"type": "boolean", "description": "同色の隣接セルを結合して角丸するか"}
             }}
         },
         {
@@ -231,12 +241,19 @@ fn tool_list() -> Value {
         },
         {
             "name": "export",
-            "description": "作業中の文書を SVG または PNG に書き出す。",
+            "description": "作業中の文書を SVG / PNG / favicon 一式に書き出す。",
             "inputSchema": {"type": "object", "properties": {
-                "path": {"type": "string"},
-                "format": {"type": "string", "enum": ["svg", "png"], "description": "省略時は拡張子から判断"},
+                "path": {"type": "string", "description": "出力先ファイルパス（format が favicon のときは出力先ディレクトリ）"},
+                "format": {"type": "string", "enum": ["svg", "png", "favicon"], "description": "省略時は拡張子から判断"},
                 "size": {"type": "integer", "description": "PNG の一辺のピクセル数（既定 1024）"},
-                "trim": {"type": "boolean"}
+                "trim": {"type": "boolean"},
+                "padding": {"type": "number", "minimum": 0.0, "maximum": 0.5},
+                "corner": {"type": "number", "minimum": 0.0, "maximum": 4.0},
+                "corner_style": {"type": "string", "enum": corner_styles},
+                "corner_target": {"type": "string", "enum": corner_targets},
+                "gap": {"type": "number", "minimum": 0.0, "maximum": 0.4},
+                "merge_same_color": {"type": "boolean"},
+                "layer_groups": {"type": "boolean", "description": "SVG をレイヤーごとに <g> で分ける"}
             }, "required": ["path"]}
         }
     ])
@@ -290,8 +307,37 @@ fn parse_enum<T: serde::de::DeserializeOwned>(
     }
 }
 
-fn preview_content(session: &Session, size: u32, trim: bool) -> Result<Vec<Value>, String> {
-    let png = render_png(&session.doc, ExportSettings { size, trim })?;
+fn arg_f64(args: &Value, key: &str) -> Result<Option<f64>, String> {
+    let v = match args.get(key) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(v) => v,
+    };
+    let parsed = match v {
+        Value::Number(n) => n.as_f64().filter(|f| f.is_finite()),
+        Value::String(s) => s.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
+        _ => None,
+    };
+    parsed
+        .map(Some)
+        .ok_or_else(|| format!("{key} は数値で指定してください（受け取った値: {v}）"))
+}
+
+fn parse_export_settings(args: &Value, default_size: u32, max_size: u32) -> Result<ExportSettings, String> {
+    Ok(ExportSettings {
+        size: arg_u64(args, "size")?.map_or(default_size, |s| s.clamp(16, max_size as u64) as u32),
+        trim: arg_bool(args, "trim")?,
+        padding: arg_f64(args, "padding")?,
+        gap: arg_f64(args, "gap")?,
+        corner: arg_f64(args, "corner")?,
+        corner_style: parse_enum::<CornerStyle>(args, "corner_style")?,
+        corner_target: parse_enum::<CornerTarget>(args, "corner_target")?,
+        merge_same_color: arg_bool(args, "merge_same_color")?,
+        layer_groups: arg_bool(args, "layer_groups")?,
+    })
+}
+
+fn preview_content(session: &Session, settings: ExportSettings) -> Result<Vec<Value>, String> {
+    let png = render_png(&session.doc, settings)?;
     Ok(vec![
         json!({"type": "image", "data": base64(&png), "mimeType": "image/png"}),
         text(&summary(&session.doc, 0)),
@@ -355,7 +401,7 @@ fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Valu
                     &session.doc,
                     ExportSettings {
                         size: DEFAULT_PREVIEW_SIZE,
-                        trim: false,
+                        ..ExportSettings::default()
                     },
                 )?;
                 content
@@ -409,7 +455,7 @@ fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Valu
                     &session.doc,
                     ExportSettings {
                         size: DEFAULT_PREVIEW_SIZE,
-                        trim: false,
+                        ..ExportSettings::default()
                     },
                 )?;
                 content
@@ -418,10 +464,8 @@ fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Valu
             Ok(content)
         }
         "render_preview" => {
-            let size = arg_u64(args, "size")?
-                .map_or(DEFAULT_PREVIEW_SIZE, |s| s.clamp(64, 2048) as u32);
-            let trim = arg_bool(args, "trim")?.unwrap_or(false);
-            preview_content(session, size, trim)
+            let settings = parse_export_settings(args, DEFAULT_PREVIEW_SIZE, 2048)?;
+            preview_content(session, settings)
         }
         "describe" => {
             let n = arg_u64(args, "text_size")?.unwrap_or(0).min(1000) as usize;
@@ -468,15 +512,24 @@ fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Valu
                         .and_then(|e| e.to_str())
                         .map(str::to_ascii_lowercase)
                 })
-                .ok_or("format（svg / png）を指定してください")?;
-            let settings = ExportSettings {
-                size: arg_u64(args, "size")?.map_or(1024, |s| s.clamp(16, 8192) as u32),
-                trim: arg_bool(args, "trim")?.unwrap_or(false),
-            };
+                .ok_or("format（svg / png / favicon）を指定してください")?;
+            let settings = parse_export_settings(args, 1024, 8192)?;
             match format.as_str() {
                 "svg" => export_svg(&session.doc, &path, settings)?,
                 "png" => export_png(&session.doc, &path, settings)?,
-                other => return Err(format!("format {other} には対応していません（svg / png）")),
+                "favicon" => {
+                    let files = export_favicon(&session.doc, &path, settings)?;
+                    return Ok(vec![text(&format!(
+                        "favicon 一式（{} ファイル）を書き出しました: {}",
+                        files.len(),
+                        path.display()
+                    ))]);
+                }
+                other => {
+                    return Err(format!(
+                        "format {other} には対応していません（svg / png / favicon）"
+                    ));
+                }
             }
             Ok(vec![text(&format!("書き出しました: {}", path.display()))])
         }
