@@ -414,4 +414,59 @@ fn outline_smoothing_diagonal_curve_and_multicolor_pinning() {
     assert_eq!(restored.export.smooth_mode, SmoothMode::Curve);
     assert_eq!(restored.export.smooth_scope, SmoothScope::Outer);
     assert!((restored.export.smooth_strength - 0.8).abs() < 1e-9);
+
+    // 4. 長い棒（10x1）でも Curve(100%) で先端だけがセル基準で丸まり、中腹の直線幅が痩せない
+    let mut bar_doc = Document {
+        grid: GridParams {
+            grid_type: GridType::Square,
+            density: 12,
+        },
+        ..Document::default()
+    };
+    for c in 1..11 {
+        bar_doc.fills.insert(format!("s-5-{c}"), "#38bdf8".into());
+    }
+    let bar_cells = generate_cells(&bar_doc.grid);
+    let bar_cell_size = typical_cell_size(&bar_cells);
+    let bar_counts = build_vertex_color_counts(&bar_doc.fills, &bar_cells);
+    let painted: Vec<&_> = bar_cells
+        .iter()
+        .filter(|c| bar_doc.fills.contains_key(&c.id))
+        .collect();
+    let bar_opts = ExportOptions {
+        smooth_mode: SmoothMode::Curve,
+        smooth_scope: SmoothScope::All,
+        smooth_strength: 1.0,
+        ..ExportOptions::default()
+    };
+    let bar_shapes = merged_shapes_for_export(&painted, &bar_opts, bar_cell_size, &bar_counts);
+    assert_eq!(bar_shapes.len(), 1);
+    let contour = &bar_shapes[0][0];
+    let min_x = contour.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+    let max_x = contour.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
+    let min_y = contour.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+    let max_y = contour.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
+    // 元の棒の左右端（10 セル長）から 1 セル未満の切り込みに収まり、中腹の Y 幅がそのまま保たれる
+    let top_flat_pts = contour
+        .iter()
+        .filter(|p| (p[1] - min_y).abs() < 1e-3)
+        .collect::<Vec<_>>();
+    assert!(
+        top_flat_pts.len() >= 2,
+        "長い棒の上辺に直線区間が残る（先端だけがセル基準で丸まる）"
+    );
+    let flat_span = top_flat_pts
+        .iter()
+        .map(|p| p[0])
+        .fold(f64::NEG_INFINITY, f64::max)
+        - top_flat_pts
+            .iter()
+            .map(|p| p[0])
+            .fold(f64::INFINITY, f64::min);
+    assert!(
+        flat_span > (max_x - min_x) * 0.7,
+        "長い棒の大部分（70%以上）が直線幅を保ったまま維持される（flat_span={flat_span}, total={}, height={}）",
+        max_x - min_x,
+        max_y - min_y
+    );
 }

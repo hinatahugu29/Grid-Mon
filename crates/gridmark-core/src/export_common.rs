@@ -445,7 +445,9 @@ pub fn smooth_contour(
             simplify_collinear_with_pins(&out, Some((counts, scope)))
         }
         SmoothMode::Curve => {
-            // Chaikin コーナーカッティング（ピン留め頂点は不動で色境界の隙間ゼロを維持）
+            // セルサイズ基準の上限付き Chaikin コーナーカッティング
+            // （ピン留め頂点は不動で色境界の隙間ゼロを維持しつつ、長い直線辺の先端が
+            // 過剰に手前から細くすぼまらないよう 1 回あたりの切り込み距離を上限クランプする）
             let iters: usize = if strength <= 0.34 {
                 1
             } else if strength <= 0.67 {
@@ -454,17 +456,21 @@ pub fn smooth_contour(
                 3
             };
             let t = 0.14 + 0.11 * strength;
+            // 1 セル〜斜め 1 セル（√2）の短い辺は本来の Chaikin 比率そのままに保ち、
+            // それより長い辺は端から一定距離だけで曲がるよう反復ごとに半減する上限を設ける
+            let base_cut = (cell_size * t * 1.5).max(1e-6);
             let mut cur_pts = contour.to_vec();
             let mut pinned: Vec<bool> = cur_pts
                 .iter()
                 .map(|&p| is_vertex_pinned(p, counts, scope))
                 .collect();
 
-            for _ in 0..iters {
+            for iter in 0..iters {
                 let n = cur_pts.len();
                 if n < 3 {
                     break;
                 }
+                let max_cut = base_cut * 0.5_f64.powi(iter as i32);
                 let mut next_pts = Vec::with_capacity(n * 2);
                 let mut next_pinned = Vec::with_capacity(n * 2);
                 for i in 0..n {
@@ -472,15 +478,22 @@ pub fn smooth_contour(
                     let b = cur_pts[(i + 1) % n];
                     let pa = pinned[i];
                     let pb = pinned[(i + 1) % n];
+                    let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+                    // 辺長のみに依存する対称な係数なので、2色共有辺の逆向き辿りでも完全一致する
+                    let t_eff = if len > 1e-9 {
+                        t.min(max_cut / len)
+                    } else {
+                        t
+                    };
                     if pa {
                         next_pts.push(a);
                         next_pinned.push(true);
                     } else {
-                        next_pts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+                        next_pts.push([a[0] + (b[0] - a[0]) * t_eff, a[1] + (b[1] - a[1]) * t_eff]);
                         next_pinned.push(false);
                     }
                     if !pb {
-                        next_pts.push([b[0] + (a[0] - b[0]) * t, b[1] + (a[1] - b[1]) * t]);
+                        next_pts.push([b[0] + (a[0] - b[0]) * t_eff, b[1] + (a[1] - b[1]) * t_eff]);
                         next_pinned.push(false);
                     }
                 }
