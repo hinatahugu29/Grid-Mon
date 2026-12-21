@@ -10,7 +10,7 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
 use gridmark_core::document::{Background, Document, History, Symmetry};
-use gridmark_core::export_common::{CornerStyle, CornerTarget};
+use gridmark_core::export_common::{CornerStyle, CornerTarget, SmoothMode, SmoothScope};
 use gridmark_core::grids::{GridParams, GridType};
 use gridmark_core::script::{Recipe, apply_recipe};
 use serde_json::{Value, json};
@@ -151,6 +151,8 @@ fn tool_list() -> Value {
     let backgrounds = enum_values(&Background::ALL);
     let corner_styles = enum_values(&CornerStyle::ALL);
     let corner_targets = enum_values(&CornerTarget::ALL);
+    let smooth_modes = enum_values(&SmoothMode::ALL);
+    let smooth_scopes = enum_values(&SmoothScope::ALL);
     json!([
         {
             "name": "get_guide",
@@ -215,7 +217,10 @@ fn tool_list() -> Value {
                 "corner_style": {"type": "string", "enum": corner_styles, "description": "角の形状（round / chamfer）"},
                 "corner_target": {"type": "string", "enum": corner_targets, "description": "角の対象（both / outer / inner）"},
                 "gap": {"type": "number", "minimum": 0.0, "maximum": 0.4, "description": "セル間の隙間割合"},
-                "merge_same_color": {"type": "boolean", "description": "同色の隣接セルを結合して角丸するか"}
+                "merge_same_color": {"type": "boolean", "description": "同色の隣接セルを結合して角丸するか"},
+                "smooth_mode": {"type": "string", "enum": smooth_modes, "description": "外殻スムージング方式（off / diagonal / curve）"},
+                "smooth_scope": {"type": "string", "enum": smooth_scopes, "description": "スムージング範囲（outer / all）"},
+                "smooth_strength": {"type": "number", "minimum": 0.0, "maximum": 1.0, "description": "スムージング強さ（既定 0.5）"}
             }}
         },
         {
@@ -256,7 +261,10 @@ fn tool_list() -> Value {
                 "corner_target": {"type": "string", "enum": corner_targets},
                 "gap": {"type": "number", "minimum": 0.0, "maximum": 0.4},
                 "merge_same_color": {"type": "boolean"},
-                "layer_groups": {"type": "boolean", "description": "SVG をレイヤーごとに <g> で分ける"}
+                "layer_groups": {"type": "boolean", "description": "SVG をレイヤーごとに <g> で分ける"},
+                "smooth_mode": {"type": "string", "enum": smooth_modes},
+                "smooth_scope": {"type": "string", "enum": smooth_scopes},
+                "smooth_strength": {"type": "number", "minimum": 0.0, "maximum": 1.0}
             }, "required": ["path"]}
         }
     ])
@@ -336,6 +344,9 @@ fn parse_export_settings(args: &Value, default_size: u32, max_size: u32) -> Resu
         corner_target: parse_enum::<CornerTarget>(args, "corner_target")?,
         merge_same_color: arg_bool(args, "merge_same_color")?,
         layer_groups: arg_bool(args, "layer_groups")?,
+        smooth_mode: parse_enum::<SmoothMode>(args, "smooth_mode")?,
+        smooth_scope: parse_enum::<SmoothScope>(args, "smooth_scope")?,
+        smooth_strength: arg_f64(args, "smooth_strength")?,
     })
 }
 

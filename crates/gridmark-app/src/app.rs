@@ -10,6 +10,7 @@ use gridmark_core::color::{ColorVariation, apply_variation};
 use gridmark_core::document::{
     Background, Document, Fills, History, Symmetry, sample_document,
 };
+use gridmark_core::export_common::SmoothMode;
 use gridmark_core::export_png::{
     DEFAULT_PNG_SIZE, export_favicon_set, export_png_to_file_with_options,
     render_png_bytes_with_options,
@@ -2119,6 +2120,7 @@ impl eframe::App for GridMarkApp {
         // 加工が 1 つも設定されていないときは生メッシュをそのまま描画し、負荷ゼロを維持する
         let has_finish_effect = self.doc.export.corner > 0.0
             || self.doc.export.gap > 0.0
+            || self.doc.export.smooth_mode != SmoothMode::Off
             || !self.doc.corner_overrides.is_empty();
         let show_canvas_finish =
             (self.show_fillet_preview || self.tool == PaintTool::Fillet) && has_finish_effect;

@@ -331,3 +331,87 @@ fn fillet_round_chamfer_target_overrides_and_layer_groups() {
     assert!(svg_layers.contains(r#"<g id="layer-0""#));
     assert!(svg_layers.contains(r#"<g id="layer-1""#));
 }
+
+#[test]
+fn outline_smoothing_diagonal_curve_and_multicolor_pinning() {
+    use gridmark_core::export_common::{
+        SmoothMode, SmoothScope, build_vertex_color_counts, merged_shapes_for_export,
+        typical_cell_size,
+    };
+
+    // 階段状の 2 色ドット絵（緑の階段に、右下に橙 1 マスが隣接）
+    let mut doc = Document {
+        grid: GridParams {
+            grid_type: GridType::Square,
+            density: 8,
+        },
+        ..Document::default()
+    };
+    for id in ["s-1-1", "s-2-1", "s-2-2", "s-3-2", "s-3-3"] {
+        doc.fills.insert(id.into(), "#0f766e".into());
+    }
+    doc.fills.insert("s-3-4".into(), "#f97316".into());
+    let cells = generate_cells(&doc.grid);
+    let cell_size = typical_cell_size(&cells);
+    let counts = build_vertex_color_counts(&doc.fills, &cells);
+
+    let green_cells: Vec<&_> = cells
+        .iter()
+        .filter(|c| doc.fills.get(&c.id).map(String::as_str) == Some("#0f766e"))
+        .collect();
+
+    // 1. Diagonal モードで階段が斜めにカットされる
+    let opts_diag = ExportOptions {
+        smooth_mode: SmoothMode::Diagonal,
+        smooth_scope: SmoothScope::Outer,
+        smooth_strength: 1.0,
+        ..ExportOptions::default()
+    };
+    let diag_shapes = merged_shapes_for_export(&green_cells, &opts_diag, cell_size, &counts);
+    assert_eq!(diag_shapes.len(), 1);
+    assert!(diag_shapes[0][0].len() >= 4);
+
+    // 2. Curve (Outer) モードで頂点が増えて滑らかになりつつ、2 色共有頂点は不動のまま保たれる
+    let opts_curve = ExportOptions {
+        smooth_mode: SmoothMode::Curve,
+        smooth_scope: SmoothScope::Outer,
+        smooth_strength: 0.8,
+        ..ExportOptions::default()
+    };
+    let curve_shapes = merged_shapes_for_export(&green_cells, &opts_curve, cell_size, &counts);
+    assert_eq!(curve_shapes.len(), 1);
+    assert!(
+        curve_shapes[0][0].len() > diag_shapes[0][0].len(),
+        "Curve スムージングで滑らかな多頂点曲線になる"
+    );
+    // 緑 s-3-3 と橙 s-3-4 の共有頂点が curve 後の輪郭にそのまま残っている（隙間なし）
+    let shared_vertices: Vec<[f64; 2]> = cells
+        .iter()
+        .find(|c| c.id == "s-3-4")
+        .unwrap()
+        .points
+        .iter()
+        .copied()
+        .filter(|p| {
+            let k = ((p[0] * 100.0).round() as i64, (p[1] * 100.0).round() as i64);
+            counts.get(&k).copied().unwrap_or(0) >= 2
+        })
+        .collect();
+    assert_eq!(shared_vertices.len(), 2);
+    for sv in shared_vertices {
+        assert!(
+            curve_shapes[0][0]
+                .iter()
+                .any(|p| (p[0] - sv[0]).hypot(p[1] - sv[1]) < 0.1),
+            "Outer モードでは 2 色共有頂点 {sv:?} がピン留めされて隙間が空かない"
+        );
+    }
+
+    // 3. ExportOptions の JSON 往復
+    doc.export = opts_curve;
+    let json = doc.to_json_pretty().unwrap();
+    let restored = Document::from_json_str(&json).unwrap();
+    assert_eq!(restored.export.smooth_mode, SmoothMode::Curve);
+    assert_eq!(restored.export.smooth_scope, SmoothScope::Outer);
+    assert!((restored.export.smooth_strength - 0.8).abs() < 1e-9);
+}

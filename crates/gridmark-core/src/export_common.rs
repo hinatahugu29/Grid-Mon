@@ -1,11 +1,13 @@
 //! SVG / PNG 共通の書き出し設定（同色結合・余白トリム・パディング・セル間の隙間・フィレット・面取り）。
 
+use std::collections::{HashMap, HashSet};
+
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::float::simplify::SimplifyShape;
 use serde::{Deserialize, Serialize};
 
 use crate::CANVAS_SIZE;
-use crate::document::Document;
+use crate::document::{Document, Fills};
 use crate::geometry::{BoundingBox, Point, polygon_centroid, polygon_signed_area};
 use crate::grids::Cell;
 
@@ -22,6 +24,42 @@ fn default_true() -> bool {
 
 fn default_padding() -> f64 {
     0.1
+}
+
+fn default_smooth_strength() -> f64 {
+    0.5
+}
+
+/// ドット絵・グリッド塗りの外殻スムージング方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SmoothMode {
+    /// スムージングなし（従来のグリッド輪郭のまま）。
+    #[default]
+    Off,
+    /// 斜めつなぎ（階段状の凹凸を斜め線で滑らかに繋ぐ。長い直線・直角はシャープに維持）。
+    Diagonal,
+    /// 曲線スムージング（Chaikin コーナーカッティングによる滑らかな曲線化）。
+    Curve,
+}
+
+impl SmoothMode {
+    pub const ALL: [SmoothMode; 3] = [SmoothMode::Off, SmoothMode::Diagonal, SmoothMode::Curve];
+}
+
+/// 外殻スムージングの適用範囲（多色ドット絵での色境目の扱い）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SmoothScope {
+    /// 外殻のみ（背景と接する外周だけを滑らかにし、色同士の境界頂点は固定して隙間を防ぐ）。
+    #[default]
+    Outer,
+    /// 全体（色同士の境界も同期して滑らかにする。3色以上の T 字交差点は固定）。
+    All,
+}
+
+impl SmoothScope {
+    pub const ALL: [SmoothScope; 2] = [SmoothScope::Outer, SmoothScope::All];
 }
 
 /// 角の加工形状（フィレット＝真円弧 / チャンファー＝斜め面取り）。
@@ -97,6 +135,15 @@ pub struct ExportOptions {
     /// SVG 書き出し時に表示中レイヤーごとに `<g>` でグループ分けするか。
     #[serde(default)]
     pub layer_groups: bool,
+    /// 外殻スムージング方式（オフ / 斜めつなぎ / 曲線）。
+    #[serde(default)]
+    pub smooth_mode: SmoothMode,
+    /// 外殻スムージングの適用範囲（外殻のみ / 全体）。
+    #[serde(default)]
+    pub smooth_scope: SmoothScope,
+    /// 外殻スムージングの強さ（0.0〜1.0、既定 0.5）。
+    #[serde(default = "default_smooth_strength")]
+    pub smooth_strength: f64,
 }
 
 impl Default for ExportOptions {
@@ -110,6 +157,9 @@ impl Default for ExportOptions {
             corner_style: CornerStyle::Round,
             corner_target: CornerTarget::Both,
             layer_groups: false,
+            smooth_mode: SmoothMode::Off,
+            smooth_scope: SmoothScope::Outer,
+            smooth_strength: default_smooth_strength(),
         }
     }
 }
@@ -219,30 +269,311 @@ pub fn inset_contour(contour: &[Point], inset: f64) -> Vec<Point> {
     out
 }
 
-/// 同色セル結合後に `gap` による内側オフセットを適用した輪郭群を返す。
+/// 頂点座標を量子化したキー（共有頂点・色境界の判定に使用）。
+pub type VertexKey = (i64, i64);
+
+/// 各頂点に接している色の数（1 = 外殻のみ、2 = 2色の境界、3以上 = T字/X字交差点）。
+pub type VertexColorCounts = HashMap<VertexKey, usize>;
+
+fn vertex_key(p: Point) -> VertexKey {
+    ((p[0] * 100.0).round() as i64, (p[1] * 100.0).round() as i64)
+}
+
+/// 塗り済みセル群から、各頂点に接している色の数を集計する。
+pub fn build_vertex_color_counts(fills: &Fills, cells: &[Cell]) -> VertexColorCounts {
+    let mut map: HashMap<VertexKey, HashSet<&str>> = HashMap::new();
+    for cell in cells {
+        let Some(hex) = fills.get(&cell.id) else {
+            continue;
+        };
+        for &p in &cell.points {
+            map.entry(vertex_key(p)).or_default().insert(hex.as_str());
+        }
+    }
+    map.into_iter().map(|(k, s)| (k, s.len())).collect()
+}
+
+fn is_vertex_pinned(p: Point, counts: &VertexColorCounts, scope: SmoothScope) -> bool {
+    let n = counts.get(&vertex_key(p)).copied().unwrap_or(1);
+    match scope {
+        SmoothScope::Outer => n >= 2,
+        SmoothScope::All => n >= 3,
+    }
+}
+
+/// 同一直線上にある冗長な中間頂点を除去する（`pinned` に該当する頂点は保護する）。
+fn simplify_collinear_with_pins(
+    contour: &[Point],
+    counts: Option<(&VertexColorCounts, SmoothScope)>,
+) -> Vec<Point> {
+    let mut pts: Vec<Point> = Vec::with_capacity(contour.len());
+    for &p in contour {
+        if pts
+            .last()
+            .is_none_or(|&prev| (p[0] - prev[0]).hypot(p[1] - prev[1]) > 1e-6)
+        {
+            pts.push(p);
+        }
+    }
+    while pts.len() >= 2 {
+        let a = pts[0];
+        let b = *pts.last().unwrap();
+        if (a[0] - b[0]).hypot(a[1] - b[1]) <= 1e-6 {
+            pts.pop();
+        } else {
+            break;
+        }
+    }
+    if pts.len() < 3 {
+        return pts;
+    }
+
+    let mut out = Vec::with_capacity(pts.len());
+    let n = pts.len();
+    for i in 0..n {
+        let prev = pts[(i + n - 1) % n];
+        let cur = pts[i];
+        let next = pts[(i + 1) % n];
+        if let Some((c, scope)) = counts
+            && is_vertex_pinned(cur, c, scope)
+        {
+            out.push(cur);
+            continue;
+        }
+        let u = [cur[0] - prev[0], cur[1] - prev[1]];
+        let v = [next[0] - cur[0], next[1] - cur[1]];
+        let lu = u[0].hypot(u[1]);
+        let lv = v[0].hypot(v[1]);
+        if lu < 1e-6 || lv < 1e-6 {
+            continue;
+        }
+        let cross = (u[0] * v[1] - u[1] * v[0]) / (lu * lv);
+        let dot = (u[0] * v[0] + u[1] * v[1]) / (lu * lv);
+        // ほぼ一直線（角度差 < 約 0.3°）の中間頂点は省略
+        if cross.abs() < 5e-3 && dot > 0.0 {
+            continue;
+        }
+        out.push(cur);
+    }
+    if out.len() >= 3 { out } else { pts }
+}
+
+/// 閉じた輪郭に外殻スムージング（斜めつなぎ / 曲線スムージング）を適用する。
+pub fn smooth_contour(
+    contour: &[Point],
+    mode: SmoothMode,
+    scope: SmoothScope,
+    strength: f64,
+    cell_size: f64,
+    counts: &VertexColorCounts,
+) -> Vec<Point> {
+    let strength = strength.clamp(0.0, 1.0);
+    if mode == SmoothMode::Off || strength <= 1e-4 || contour.len() < 3 {
+        return contour.to_vec();
+    }
+
+    match mode {
+        SmoothMode::Off => contour.to_vec(),
+        SmoothMode::Diagonal => {
+            // 階段状の短い凹凸（1〜2マス程度）を検出し、斜め線で繋ぐ（長い直線・直角は残す）
+            let n = contour.len();
+            let mut edge_len = vec![0.0f64; n];
+            for i in 0..n {
+                let a = contour[i];
+                let b = contour[(i + 1) % n];
+                edge_len[i] = (b[0] - a[0]).hypot(b[1] - a[1]);
+            }
+            let max_step = cell_size * (1.15 + strength * 1.35);
+            let mut desired_d = vec![0.0f64; n];
+            let mut dir_prevs = vec![[0.0, 0.0]; n];
+            let mut dir_nexts = vec![[0.0, 0.0]; n];
+
+            for i in 0..n {
+                let prev = contour[(i + n - 1) % n];
+                let cur = contour[i];
+                let next = contour[(i + 1) % n];
+                if is_vertex_pinned(cur, counts, scope) {
+                    continue;
+                }
+                let lp = edge_len[(i + n - 1) % n];
+                let ln = edge_len[i];
+                if lp < 1e-6 || ln < 1e-6 {
+                    continue;
+                }
+                // 両辺とも短い階段・ドット角であるときだけ斜めカット対象にする
+                if lp > max_step || ln > max_step {
+                    continue;
+                }
+                let dp = [(prev[0] - cur[0]) / lp, (prev[1] - cur[1]) / lp];
+                let dn = [(next[0] - cur[0]) / ln, (next[1] - cur[1]) / ln];
+                let dot = (dp[0] * dn[0] + dp[1] * dn[1]).clamp(-1.0, 1.0);
+                let theta = dot.acos();
+                // 直角付近（50°〜135°）の階段角のみ対象
+                if !(0.85..=2.36).contains(&theta) {
+                    continue;
+                }
+                dir_prevs[i] = dp;
+                dir_nexts[i] = dn;
+                desired_d[i] = lp.min(ln) * 0.5 * strength.clamp(0.15, 1.0);
+            }
+
+            // 隣接頂点のカット距離の合計が辺長を超えないようクランプ
+            let mut actual_d = desired_d.clone();
+            for i in 0..n {
+                let j = (i + 1) % n;
+                let sum = desired_d[i] + desired_d[j];
+                if sum > edge_len[i] && sum > 1e-9 {
+                    let s = edge_len[i] / sum;
+                    actual_d[i] = actual_d[i].min(desired_d[i] * s);
+                    actual_d[j] = actual_d[j].min(desired_d[j] * s);
+                }
+            }
+
+            let mut out = Vec::with_capacity(n * 2);
+            for i in 0..n {
+                let cur = contour[i];
+                let d = actual_d[i];
+                if d <= 1e-6 {
+                    out.push(cur);
+                } else {
+                    let dp = dir_prevs[i];
+                    let dn = dir_nexts[i];
+                    out.push([cur[0] + dp[0] * d, cur[1] + dp[1] * d]);
+                    out.push([cur[0] + dn[0] * d, cur[1] + dn[1] * d]);
+                }
+            }
+            simplify_collinear_with_pins(&out, Some((counts, scope)))
+        }
+        SmoothMode::Curve => {
+            // Chaikin コーナーカッティング（ピン留め頂点は不動で色境界の隙間ゼロを維持）
+            let iters: usize = if strength <= 0.34 {
+                1
+            } else if strength <= 0.67 {
+                2
+            } else {
+                3
+            };
+            let t = 0.14 + 0.11 * strength;
+            let mut cur_pts = contour.to_vec();
+            let mut pinned: Vec<bool> = cur_pts
+                .iter()
+                .map(|&p| is_vertex_pinned(p, counts, scope))
+                .collect();
+
+            for _ in 0..iters {
+                let n = cur_pts.len();
+                if n < 3 {
+                    break;
+                }
+                let mut next_pts = Vec::with_capacity(n * 2);
+                let mut next_pinned = Vec::with_capacity(n * 2);
+                for i in 0..n {
+                    let a = cur_pts[i];
+                    let b = cur_pts[(i + 1) % n];
+                    let pa = pinned[i];
+                    let pb = pinned[(i + 1) % n];
+                    if pa {
+                        next_pts.push(a);
+                        next_pinned.push(true);
+                    } else {
+                        next_pts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+                        next_pinned.push(false);
+                    }
+                    if !pb {
+                        next_pts.push([b[0] + (a[0] - b[0]) * t, b[1] + (a[1] - b[1]) * t]);
+                        next_pinned.push(false);
+                    }
+                }
+                if next_pts.len() < 3 {
+                    break;
+                }
+                cur_pts = next_pts;
+                pinned = next_pinned;
+            }
+            simplify_collinear_with_pins(&cur_pts, Some((counts, scope)))
+        }
+    }
+}
+
+/// 同色セル結合・外殻スムージング・`gap` 内側オフセットを一括適用した輪郭群を返す。
+pub fn merged_shapes_for_export(
+    group_cells: &[&Cell],
+    options: &ExportOptions,
+    cell_size: f64,
+    counts: &VertexColorCounts,
+) -> Vec<Vec<Vec<Point>>> {
+    let polys: Vec<Vec<Point>> = group_cells.iter().map(|c| c.points.clone()).collect();
+    let mut contours: Vec<Vec<Point>> = Vec::with_capacity(polys.len());
+    for mut pts in polys {
+        if pts.len() < 3 {
+            continue;
+        }
+        if polygon_signed_area(&pts) < 0.0 {
+            pts.reverse();
+        }
+        contours.push(pts);
+    }
+    if contours.is_empty() {
+        return Vec::new();
+    }
+    let mut shapes = contours.simplify_shape(FillRule::NonZero);
+    let pin_ctx = (options.smooth_mode != SmoothMode::Off)
+        .then_some((counts, options.smooth_scope));
+    for shape in &mut shapes {
+        for contour in shape.iter_mut() {
+            *contour = simplify_collinear_with_pins(contour, pin_ctx);
+        }
+        shape.retain(|c| c.len() >= 3);
+    }
+    shapes.retain(|s| !s.is_empty());
+
+    // 1. 外殻スムージング（斜めつなぎ / 曲線）
+    if options.smooth_mode != SmoothMode::Off && options.smooth_strength > 1e-4 {
+        for shape in &mut shapes {
+            for contour in shape.iter_mut() {
+                let next = smooth_contour(
+                    contour,
+                    options.smooth_mode,
+                    options.smooth_scope,
+                    options.smooth_strength,
+                    cell_size,
+                    counts,
+                );
+                if next.len() >= 3 {
+                    *contour = next;
+                }
+            }
+        }
+    }
+
+    // 2. 結合後の隙間オフセット
+    let gap = options.gap.clamp(0.0, MAX_GAP);
+    if gap > 0.0 {
+        let inset = gap * cell_size * 0.5;
+        for shape in &mut shapes {
+            for contour in shape.iter_mut() {
+                let before_sign = polygon_signed_area(contour).signum();
+                let next = inset_contour(contour, inset);
+                if polygon_signed_area(&next).signum() == before_sign && next.len() >= 3 {
+                    *contour = next;
+                }
+            }
+        }
+    }
+    shapes
+}
+
+/// 同色セル結合後に `gap` による内側オフセットを適用した輪郭群を返す（後方互換）。
 pub fn merged_shapes_with_gap(
     group_cells: &[&Cell],
     gap: f64,
     cell_size: f64,
 ) -> Vec<Vec<Vec<Point>>> {
-    let polys: Vec<Vec<Point>> = group_cells.iter().map(|c| c.points.clone()).collect();
-    let mut shapes = union_polygons(polys);
-    let gap = gap.clamp(0.0, MAX_GAP);
-    if gap <= 0.0 || shapes.is_empty() {
-        return shapes;
-    }
-    let inset = gap * cell_size * 0.5;
-    for shape in &mut shapes {
-        for contour in shape.iter_mut() {
-            let before_sign = polygon_signed_area(contour).signum();
-            let next = inset_contour(contour, inset);
-            // オフセットで輪郭が裏返って潰れた場合は元の輪郭を少し縮小して残す
-            if polygon_signed_area(&next).signum() == before_sign && next.len() >= 3 {
-                *contour = next;
-            }
-        }
-    }
-    shapes
+    let opts = ExportOptions {
+        gap,
+        ..ExportOptions::default()
+    };
+    merged_shapes_for_export(group_cells, &opts, cell_size, &VertexColorCounts::new())
 }
 
 /// 同一直線上にある冗長な中間頂点を除去する（大半径フィレットが長い辺をまたげるようにするため）。
@@ -549,6 +880,7 @@ pub fn collect_fillet_corners(
 ) -> Vec<FilletCorner> {
     let fills = doc.visible_fills();
     let cell_size = typical_cell_size(cells);
+    let counts = build_vertex_color_counts(fills.as_ref(), cells);
     let mut grouped: std::collections::BTreeMap<&str, Vec<&Cell>> =
         std::collections::BTreeMap::new();
     for cell in cells {
@@ -560,7 +892,7 @@ pub fn collect_fillet_corners(
     let mut out: Vec<FilletCorner> = Vec::new();
     for (_hex, group_cells) in grouped {
         let shapes = if options.merge_same_color {
-            merged_shapes_with_gap(&group_cells, options.gap, cell_size)
+            merged_shapes_for_export(&group_cells, options, cell_size, &counts)
         } else {
             let polys: Vec<Vec<Point>> = group_cells
                 .iter()

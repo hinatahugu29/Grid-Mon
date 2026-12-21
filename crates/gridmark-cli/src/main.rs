@@ -56,6 +56,9 @@ apply のオプション:
   --gap <0..0.4>      セル間の隙間割合
   --no-merge          同色セル結合を無効にしてセル単位で書き出す
   --layer-groups      SVG を表示中レイヤーごとに <g> でグループ分けして書き出す
+  --smooth <m>        外殻スムージング方式（off / diagonal / curve）
+  --smooth-scope <s>  スムージング範囲（outer=外殻のみ / all=全体）
+  --smooth-strength N スムージング強さ（0.0〜1.0、既定 0.5）
   --text-size N       結果の文字の図の大きさ（0 で表示しない）
   --strict            警告があれば終了コード 2 で終わる
 
@@ -160,6 +163,28 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
             "--no-merge" => a.export.merge_same_color = Some(false),
             "--merge" => a.export.merge_same_color = Some(true),
             "--layer-groups" => a.export.layer_groups = Some(true),
+            "--smooth" => {
+                let v = value("--smooth")?;
+                a.export.smooth_mode = Some(
+                    serde_json::from_value(serde_json::Value::String(v.clone())).map_err(|_| {
+                        format!("--smooth {v} は使えません（off / diagonal / curve）")
+                    })?,
+                );
+            }
+            "--smooth-scope" => {
+                let v = value("--smooth-scope")?;
+                a.export.smooth_scope = Some(
+                    serde_json::from_value(serde_json::Value::String(v.clone()))
+                        .map_err(|_| format!("--smooth-scope {v} は使えません（outer / all）"))?,
+                );
+            }
+            "--smooth-strength" => {
+                a.export.smooth_strength = Some(
+                    value("--smooth-strength")?
+                        .parse()
+                        .map_err(|_| "--smooth-strength は数値（0〜1）で指定してください".to_string())?,
+                );
+            }
             "--type" => {
                 let v = value("--type")?;
                 a.trace.grid_type = Some(

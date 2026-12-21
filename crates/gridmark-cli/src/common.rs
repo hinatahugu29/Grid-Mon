@@ -5,7 +5,8 @@ use std::path::Path;
 
 use gridmark_core::document::Document;
 use gridmark_core::export_common::{
-    CornerStyle, CornerTarget, ExportOptions, MAX_CORNER, MAX_GAP, MAX_PADDING,
+    CornerStyle, CornerTarget, ExportOptions, MAX_CORNER, MAX_GAP, MAX_PADDING, SmoothMode,
+    SmoothScope,
 };
 use gridmark_core::export_png::{
     export_favicon_set, export_png_to_file_with_options, render_png_bytes_with_options,
@@ -45,6 +46,9 @@ pub struct ExportSettings {
     pub corner_target: Option<CornerTarget>,
     pub merge_same_color: Option<bool>,
     pub layer_groups: Option<bool>,
+    pub smooth_mode: Option<SmoothMode>,
+    pub smooth_scope: Option<SmoothScope>,
+    pub smooth_strength: Option<f64>,
 }
 
 impl Default for ExportSettings {
@@ -59,6 +63,9 @@ impl Default for ExportSettings {
             corner_target: None,
             merge_same_color: None,
             layer_groups: None,
+            smooth_mode: None,
+            smooth_scope: None,
+            smooth_strength: None,
         }
     }
 }
@@ -74,6 +81,12 @@ impl ExportSettings {
             corner_style: self.corner_style.unwrap_or(base.corner_style),
             corner_target: self.corner_target.unwrap_or(base.corner_target),
             layer_groups: self.layer_groups.unwrap_or(base.layer_groups),
+            smooth_mode: self.smooth_mode.unwrap_or(base.smooth_mode),
+            smooth_scope: self.smooth_scope.unwrap_or(base.smooth_scope),
+            smooth_strength: self
+                .smooth_strength
+                .unwrap_or(base.smooth_strength)
+                .clamp(0.0, 1.0),
         }
     }
 }

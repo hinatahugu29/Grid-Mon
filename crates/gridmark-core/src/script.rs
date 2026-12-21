@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use crate::arrangement::{GuideShape, symmetry_guide_shapes};
 use crate::brush::{MAX_BRUSH_SIZE, MIN_BRUSH_SIZE, brush_cells};
 use crate::document::{Background, Document, Fills, Symmetry, flood_fill, symmetry_points};
-use crate::export_common::{CornerStyle, CornerTarget, MAX_CORNER, MAX_GAP, MAX_PADDING};
+use crate::export_common::{
+    CornerStyle, CornerTarget, MAX_CORNER, MAX_GAP, MAX_PADDING, SmoothMode, SmoothScope,
+};
 use crate::geometry::{Point, SpatialIndex, build_adjacency, polygon_centroid};
 use crate::grids::{Cell, GridParams, GridType, generate_cells};
 use crate::selection::{
@@ -136,6 +138,12 @@ pub struct ExportSpec {
     pub corner_target: Option<CornerTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer_groups: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth_mode: Option<SmoothMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth_scope: Option<SmoothScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth_strength: Option<f64>,
 }
 
 /// レシピ用の作図ガイド図形（座標は 0〜1 の正規化割合）。
@@ -260,6 +268,9 @@ fn op_keys(op: &str) -> Option<&'static [&'static str]> {
             "corner_style",
             "corner_target",
             "layer_groups",
+            "smooth_mode",
+            "smooth_scope",
+            "smooth_strength",
         ],
         "add_guide" => &[
             "kind",
@@ -1112,6 +1123,18 @@ fn apply_op(
             }
             if let Some(v) = spec.layer_groups {
                 doc.export.layer_groups = v;
+            }
+            if let Some(v) = spec.smooth_mode {
+                doc.export.smooth_mode = v;
+            }
+            if let Some(v) = spec.smooth_scope {
+                doc.export.smooth_scope = v;
+            }
+            if let Some(v) = spec.smooth_strength {
+                if !v.is_finite() {
+                    return Err("smooth_strength は数値（0〜1）で指定してください".into());
+                }
+                doc.export.smooth_strength = v.clamp(0.0, 1.0);
             }
             Ok(())
         }

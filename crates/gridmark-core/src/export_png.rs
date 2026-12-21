@@ -8,8 +8,8 @@ use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
 
 use crate::document::{Background, Document};
 use crate::export_common::{
-    ExportOptions, MAX_CORNER, PathCmd, cell_shape, contour_path_styled, export_view_box,
-    merged_shapes_with_gap, typical_cell_size,
+    ExportOptions, MAX_CORNER, PathCmd, build_vertex_color_counts, cell_shape, contour_path_styled,
+    export_view_box, merged_shapes_for_export, typical_cell_size,
 };
 use crate::geometry::parse_hex_color;
 use crate::grids::Cell;
@@ -79,6 +79,7 @@ fn render_pixmap_with_options(
 
     let fills = doc.visible_fills();
     if options.merge_same_color {
+        let counts = build_vertex_color_counts(fills.as_ref(), cells);
         let mut grouped: BTreeMap<&str, Vec<&Cell>> = BTreeMap::new();
         for cell in cells {
             if let Some(hex) = fills.get(&cell.id) {
@@ -89,7 +90,7 @@ fn render_pixmap_with_options(
             let Some([r, g, b, a]) = parse_hex_color(hex) else {
                 continue;
             };
-            let shapes = merged_shapes_with_gap(&group_cells, options.gap, cell_size);
+            let shapes = merged_shapes_for_export(&group_cells, options, cell_size, &counts);
             if shapes.is_empty() {
                 continue;
             }

@@ -11,8 +11,8 @@ use gridmark_core::brush::{brush_cells, brush_radius, connected_region};
 use crate::render_cache::FillRenderCache;
 use gridmark_core::document::{Background, Document, Fills, Symmetry, flood_fill, symmetry_points};
 use gridmark_core::export_common::{
-    CornerStyle, FilletCorner, MAX_CORNER, PathCmd, cell_shape, collect_fillet_corners,
-    contour_path_styled, merged_shapes_with_gap,
+    CornerStyle, FilletCorner, MAX_CORNER, PathCmd, build_vertex_color_counts, cell_shape,
+    collect_fillet_corners, contour_path_styled, merged_shapes_for_export,
 };
 use gridmark_core::geometry::{CellRenderMesh, Point, SpatialIndex, parse_hex_color};
 use gridmark_core::grids::Cell;
@@ -1389,6 +1389,7 @@ fn draw_fillet_vector_outline(
     let opts = doc.export;
     let radius = opts.corner.clamp(0.0, MAX_CORNER) * cell_size;
     let fills = doc.visible_fills();
+    let counts = build_vertex_color_counts(fills.as_ref(), cells);
     let mut grouped: std::collections::BTreeMap<&str, Vec<&Cell>> =
         std::collections::BTreeMap::new();
     for cell in cells {
@@ -1401,7 +1402,7 @@ fn draw_fillet_vector_outline(
 
     for (_hex, group_cells) in grouped {
         let shapes = if opts.merge_same_color {
-            merged_shapes_with_gap(&group_cells, opts.gap, cell_size)
+            merged_shapes_for_export(&group_cells, &opts, cell_size, &counts)
         } else {
             let polys: Vec<Vec<Point>> = group_cells
                 .iter()

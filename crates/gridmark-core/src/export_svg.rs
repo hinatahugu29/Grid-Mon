@@ -8,8 +8,9 @@ use std::path::Path;
 use crate::CANVAS_SIZE;
 use crate::document::{Background, Document, Fills};
 use crate::export_common::{
-    CornerOverride, ExportOptions, MAX_CORNER, PathCmd, cell_shape, contour_path_styled,
-    export_view_box, merged_shapes_with_gap, typical_cell_size, union_polygons,
+    CornerOverride, ExportOptions, MAX_CORNER, PathCmd, build_vertex_color_counts, cell_shape,
+    contour_path_styled, export_view_box, merged_shapes_for_export, typical_cell_size,
+    union_polygons,
 };
 use crate::geometry::Point;
 use crate::grids::Cell;
@@ -100,8 +101,9 @@ fn render_fills_svg_block(
     let has_corner_mod = radius > 0.0 || !overrides.is_empty();
 
     if options.merge_same_color {
+        let counts = build_vertex_color_counts(fills, cells);
         for (color, group_cells) in grouped {
-            let shapes = merged_shapes_with_gap(&group_cells, options.gap, cell_size);
+            let shapes = merged_shapes_for_export(&group_cells, &options, cell_size, &counts);
             if shapes.is_empty() {
                 continue;
             }
