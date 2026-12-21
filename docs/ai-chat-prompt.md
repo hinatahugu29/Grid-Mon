@@ -92,7 +92,10 @@ Grid-Mon は、四角・六角形・放射などのグリッドのマスを塗�
 
 ### 仕上がり・書き出し設定（`export`、任意）
 
-角丸・面取り・セル間の隙間などもレシピに含められます（例: `"export": {"corner": 0.35, "corner_style": "round", "corner_target": "outer", "gap": 0.05}`）。
+外殻スムージング・角丸・面取り・セル間の隙間などもレシピに含められます（例: `"export": {"smooth_mode": "diagonal", "smooth_scope": "outer", "corner": 0.35, "corner_style": "round", "corner_target": "outer", "gap": 0.05}`）。
+- `smooth_mode`: `off`（なし） / `diagonal`（階段状の角を 45° 斜め線で接続） / `curve`（Chaikin 曲線スムージング）
+- `smooth_scope`: `outer`（外殻のみ。多色の内部境界を固定して隙間を防ぐ） / `all`（全体。2 色境界も対称に滑らか化）
+- `smooth_strength`: 滑らかさの強さ（0〜1.0、既定 0.5）
 - `corner`: 角丸・フィレット半径（セル一辺に対する倍率、0〜4.0）
 - `corner_style`: `round`（真円角丸） / `chamfer`（斜め面取り）
 - `corner_target`: `both`（すべて） / `outer`（外角のみ） / `inner`（内角のみ）
@@ -122,7 +125,7 @@ Grid-Mon は、四角・六角形・放射などのグリッドのマスを塗�
 | `add_layer` | `name` | レイヤーを追加してそこに描く（最大 3 枚） |
 | `select_layer` | `index` | 描くレイヤーを選ぶ（0 が一番下） |
 | `layer_visible` | `index`、`visible` | レイヤーの表示を切り替える |
-| `export` | `corner`、`corner_style`、`corner_target`、`gap`、`trim`、`padding`、`merge_same_color`、`layer_groups` | 書き出し・角丸設定を変える |
+| `export` | `smooth_mode`、`smooth_scope`、`smooth_strength`、`corner`、`corner_style`、`corner_target`、`gap`、`trim`、`padding`、`merge_same_color`、`layer_groups` | 書き出し・外殻スムージング・角丸設定を変える |
 | `add_guide` | `kind`（`circle` / `rect` / `line` / `polygon`）、座標、`symmetry` | 任意の作図ガイドを追加して交差領域を塗れるセルにする（トップレベルの `guides` / `guides_only` も可） |
 | `clear_guides` | — | 作図ガイドをすべて削除する |
 | `guides_only` | `value`（true / false） | true でガイドのみで分割する（Logo Grid モード） |

@@ -33,7 +33,7 @@ Grid-Mon は、幾何学的なグリッドのマスを塗ってロゴやマー�
 
 `grid`、`symmetry`、`background`、`color`、`export` は省略できます（`grid` の `type` と `density` はどちらか片方だけでも構いません）。省略した項目は元の文書の設定のままになります
 （新しい文書なら四角・密度 8・対称なし・透明・色 `#111827`）。`ops` の配列だけを書いた JSON も受け付けます。
-`export` には `corner`（角丸・フィレット半径、0〜4.0 セル分）、`corner_style`（`round` / `chamfer`）、`corner_target`（`both` / `outer` / `inner`）、`gap`（0〜0.4）、`trim`、`padding`（0〜0.5）、`merge_same_color`、`layer_groups` を指定できます（`ops` 内の `"op": "export"` でも可）。
+`export` には `corner`（角丸・フィレット半径、0〜4.0 セル分）、`corner_style`（`round` / `chamfer`）、`corner_target`（`both` / `outer` / `inner`）、`smooth_mode`（`off` / `diagonal` / `curve`、外殻スムージング）、`smooth_scope`（`outer` / `all`）、`smooth_strength`（0〜1.0、既定 0.5）、`gap`（0〜0.4）、`trim`、`padding`（0〜0.5）、`merge_same_color`、`layer_groups` を指定できます（`ops` 内の `"op": "export"` でも可）。
 `ops` は必須です。綴り間違いなどの知らない項目は無視し、そのことを警告で知らせるので、警告が出たら書き方を見直してください。
 
 ### グリッドの種類（`type`）
@@ -120,7 +120,7 @@ Grid-Mon は、幾何学的なグリッドのマスを塗ってロゴやマー�
 | `add_layer` | `name` | 編集中のレイヤーの上にレイヤーを追加し、そこを編集する（最大 3 枚） |
 | `select_layer` | `index` | 編集するレイヤーを選ぶ（0 が一番下） |
 | `layer_visible` | `index`、`visible` | レイヤーの表示を切り替える（非表示は書き出されない） |
-| `export` | `corner`、`corner_style`、`corner_target`、`gap`、`trim`、`padding`、`merge_same_color`、`layer_groups` | 書き出し・角丸・面取り設定を変える |
+| `export` | `corner`、`corner_style`、`corner_target`、`smooth_mode`、`smooth_scope`、`smooth_strength`、`gap`、`trim`、`padding`、`merge_same_color`、`layer_groups` | 書き出し・外殻スムージング・角丸・面取り設定を変える |
 | `add_guide` | `kind`（`circle` / `rect` / `line` / `polygon`）、座標、`symmetry` | 任意の作図ガイド図形を追加し、交差領域を塗れるセルにする |
 | `clear_guides` | — | 作図ガイドをすべて削除する |
 | `guides_only` | `value`（true / false） | true でベースグリッドを使わず作図ガイドだけで分割する（Logo Grid モード） |
@@ -230,7 +230,8 @@ Grid-Mon は、幾何学的なグリッドのマスを塗ってロゴやマー�
 grid-mon-cli apply recipe.json -o logo.json --png logo.png   # レシピから作る
 grid-mon-cli apply more.json --base logo.json -o logo.json    # 既存のファイルに描き足す
 grid-mon-cli inspect logo.json                                # 要約と文字の図
-grid-mon-cli render logo.json --svg logo.svg --trim --corner 0.35 --corner-style round  # フィレット付き書き出し
+grid-mon-cli render logo.json --svg logo.svg --trim --smooth diagonal --corner 0.35 --corner-style round  # 外殻スムージング・フィレット付き書き出し
+grid-mon-cli render logo.json --png logo.png --size 2048 --smooth curve --smooth-scope outer --smooth-strength 0.6  # 曲線スムージング書き出し
 grid-mon-cli render logo.json --png logo.png --size 2048 --gap 0.08 --layer-groups      # 隙間・サイズ指定
 grid-mon-cli render logo.json --favicon-dir dist_icons        # favicon.ico + 各サイズ PNG 一式
 grid-mon-cli trace art.webp --type square --density 128 -o art.json --png out.png  # 画像をトレース（PNG/JPEG/WebP/BMP）
@@ -239,7 +240,7 @@ grid-mon-cli guide                                            # このガイド
 
 `apply` に `--strict` を付けると、警告（読めない色・範囲外の座標など）があれば終了コード 2 で終わります。
 `apply` と `inspect` の `--text-size N` で文字の図の大きさ（4〜96、0 で表示しない）を変えられます。
-書き出しオプション（`--corner` / `--corner-style` / `--corner-target` / `--gap` / `--trim` / `--padding` / `--no-merge` / `--layer-groups`）は、省略時は文書内の `export` 設定を引き継ぎ、指定した項目だけ上書きします。
+書き出しオプション（`--corner` / `--corner-style` / `--corner-target` / `--smooth` / `--smooth-scope` / `--smooth-strength` / `--gap` / `--trim` / `--padding` / `--no-merge` / `--layer-groups`）は、省略時は文書内の `export` 設定を引き継ぎ、指定した項目だけ上書きします。
 
 ### MCP サーバー
 
@@ -249,7 +250,7 @@ grid-mon-cli guide                                            # このガイド
 `describe`、`undo`、`redo`、`save_document`、`export`
 
 サーバーは「作業中の文書」を 1 つ持ちます。`apply_recipe` は差分として描き足すので、
-少しずつ適用して `render_preview`（`corner` / `corner_style` / `corner_target` / `gap` / `trim` 等も指定可）で確かめながら進められます。
+少しずつ適用して `render_preview`（`smooth_mode` / `smooth_scope` / `smooth_strength` / `corner` / `corner_style` / `corner_target` / `gap` / `trim` 等も指定可）で確かめながら進められます。
 `export` では `format` に `svg` / `png` / `favicon`（ディレクトリ出力）を指定できます。
 
 ## 9. 画像からトレースする（`trace_image` / `grid-mon-cli trace`）

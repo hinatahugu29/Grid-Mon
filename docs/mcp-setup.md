@@ -194,12 +194,12 @@ AI クライアントを起動し直してから、チャットで次のよう�
 | `open_document` | 保存ファイル（JSON）を開いて作業中の文書にする |
 | `apply_recipe` | レシピ（描く操作の並び）を適用する。結果の要約と文字の図を返す（`preview` で画像も） |
 | `trace_image` | 画像（PNG / JPEG / WebP / BMP、パスか Base64）をグリッドへトレースする。要約とプレビュー画像を返す |
-| `render_preview` | プレビュー画像（PNG）と要約を返す（サイズ・トリム・角丸・面取り・隙間などを指定可） |
+| `render_preview` | プレビュー画像（PNG）と要約を返す（サイズ・トリム・外殻スムージング・角丸・面取り・隙間などを指定可） |
 | `describe` | 要約（グリッド・使用色・範囲・レイヤー）と文字の図を返す |
 | `undo` | 直前の `new_document` / `open_document` / `apply_recipe` / `trace_image` を取り消す |
 | `redo` | 直前の `undo` をやり直す |
 | `save_document` | Grid-Mon アプリで開ける保存ファイル（JSON）に書き出す |
-| `export` | SVG / PNG / favicon 一式に書き出す（PNG サイズ・トリム・角丸・面取り・隙間・レイヤー別 SVG 等を指定可） |
+| `export` | SVG / PNG / favicon 一式に書き出す（PNG サイズ・トリム・外殻スムージング・角丸・面取り・隙間・レイヤー別 SVG 等を指定可） |
 
 基本の流れは「`new_document`（または `open_document` / `trace_image`）→ `apply_recipe` を少しずつ →
 `render_preview` で確かめる → `save_document` / `export`」です。

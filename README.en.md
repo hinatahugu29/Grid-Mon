@@ -5,7 +5,7 @@
 Grid-Mon is a fast, fully local desktop app for sketching logos, icons and emblems by filling the cells of geometric grids.
 You can also make designs together with AI: chat AIs, MCP-capable AI clients and image-generation AIs.
 
-Current version: 1.4.0 (check with `grid-mon-cli --version`)
+Current version: 1.5.0 (check with `grid-mon-cli --version`)
 
 > **Note:** The app's interface and the documents in `docs/` are in Japanese. This page gives English names for
 > the menu items it mentions, with the Japanese label in brackets so you can find them in the app.
@@ -76,7 +76,7 @@ Install [Rust](https://www.rust-lang.org/tools/install) (a version that supports
   - Changing the density keeps the drawing's shape by transferring it to the new grid (no loss while dragging the slider).
   - Option to transfer the drawing (**all layers**) when switching grid types.
   - Undo / redo, including grid type, density, symmetry and background changes.
-  - Zoom at the cursor (up to 1600%), panning, and a **live finished look on the main canvas** (rounded corners, chamfers and gaps; toggle with the top bar or `K`), a clickable mini preview including single-colour (white/black) versions, and app-icon and lockup previews.
+  - Zoom at the cursor (up to 1600%), panning, and a **live finished look on the main canvas** (outline smoothing, rounded corners, chamfers and gaps; toggle with the top bar or `K`), a clickable mini preview including single-colour (white/black) versions, and app-icon and lockup previews.
   - **Drag and drop** for saved files, AI recipes and reference images, and **live reload** when the file is changed outside the app (edits from the CLI or MCP come in as an undoable step; if you have unsaved edits, the app asks which to keep).
   - Undo history is capped at 100 steps and 128 MiB, so large multi-layer drawings don't use too much memory.
 - **Saving and exporting**:
@@ -85,8 +85,9 @@ Install [Rust](https://www.rust-lang.org/tools/install) (a version that supports
   - PNG export at 512 / 1024 / 2048 / 4096 px, rendered directly with `tiny-skia`.
   - Copy the PNG or the document JSON to the clipboard, to paste into chats or design tools.
   - **Construction guides (Logo Grid-style intersections, `D` tool)**: place circles, rectangles, lines, segments and regular hexagons, and every region they cut becomes a paintable cell. Use them on top of the base grid or alone (Logo Grid mode), with snapping, symmetry, presets (golden-ratio circles, rule of thirds, cross + diagonals, two circles), and recipe/MCP support.
+  - **Outline smoothing (pixel art to smooth vector)**: non-destructively smooth staircase edges of grid drawings with two modes — Diagonal (connects 1–2 cell steps with 45° diagonals while keeping long edges sharp) and Curve (Chaikin corner-cutting for organic silhouettes) — plus Outer-only / All scope (pins shared colour boundaries so multi-colour designs never develop gaps) and strength (10 to 100%). Composes cleanly with fillet/chamfer.
   - **Fillet and chamfer tool (`C`) with canvas display (`K`)**: round merged shapes with true circular arcs (cubic Béziers) or bevel them, up to 4 cells. Apply to all corners, outer corners only or inner corners only, or drag individual corners to set their own radius, mirrored by symmetry. These settings are saved in the document.
-  - Shared SVG/PNG options: merge same-colour cells, trim to the painted area (0 to 50% margin), fillet/chamfer (0 to 400%), gap between cells (0 to 40%), and one `<g>` group per layer in SVG.
+  - Shared SVG/PNG options: merge same-colour cells, trim to the painted area (0 to 50% margin), outline smoothing (off / diagonal / curve, outer / all scope, strength), fillet/chamfer (0 to 400%), gap between cells (0 to 40%), and one `<g>` group per layer in SVG.
   - Open a file from the command line with `grid-mon.exe <path>` (saved documents, recipes or images). The app icon is embedded.
   - SVG paths get `id="color-rrggbb"` per colour, so design tools can handle each colour separately.
   - **Favicon set export**: `favicon.ico` (16/32/48/256 px) plus 16/32/180/192/512/1024 px PNGs.
@@ -182,7 +183,7 @@ Even AIs that can't use MCP or commands (ChatGPT or Claude in a browser) work wi
 Undo reverts an applied recipe. By default the recipe starts from a blank document; untick the checkbox to draw on top of the current design.
 
 Main operations: `point` (with size) / `line` / `rect` / `ellipse` / `circle` / `bucket` / `text` (drawing with characters) /
-`replace_color` / `clear` / `transform` (flip, rotate, move) / `grid` / `symmetry` / `background` / `export` (rounded corners, chamfers, gaps and more) / `add_guide` and `guides_only` (construction guides) / layer operations
+`replace_color` / `clear` / `transform` (flip, rotate, move) / `grid` / `symmetry` / `background` / `export` (outline smoothing, rounded corners, chamfers, gaps and more) / `add_guide` and `guides_only` (construction guides) / layer operations
 
 ### Command line (`grid-mon-cli`)
 
@@ -210,7 +211,7 @@ grid-mon-cli apply recipe.json -o out.json --strict
 
 `grid-mon-cli mcp` starts an MCP server. MCP clients such as Claude Desktop and Claude Code can then use
 `get_guide` / `new_document` / `open_document` / `apply_recipe` / `trace_image` (trace an image onto the grid) /
-`render_preview` (returns a preview image) / `describe` / `undo` / `redo` / `save_document` / `export` (SVG / PNG / favicon set, with rounded corners, chamfers, gaps and layer groups).
+`render_preview` (returns a preview image) / `describe` / `undo` / `redo` / `save_document` / `export` (SVG / PNG / favicon set, with outline smoothing, rounded corners, chamfers, gaps and layer groups).
 How to register it in Claude Code, Claude Desktop, Cursor, VS Code, Codex CLI and Gemini CLI, how to check the connection,
 and troubleshooting are in **[docs/mcp-setup.md](docs/mcp-setup.md)** (Japanese).
 
