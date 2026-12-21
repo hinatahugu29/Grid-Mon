@@ -7,6 +7,8 @@ You can also make designs together with AI: chat AIs, MCP-capable AI clients and
 
 Current version: 1.5.0 (check with `grid-mon-cli --version`)
 
+![Grid-Mon Showcase](docs/images/hero-showcase.png)
+
 > **Note:** The app's interface and the documents in `docs/` are in Japanese. This page gives English names for
 > the menu items it mentions, with the Japanese label in brackets so you can find them in the app.
 > The two AI guides in `docs/` are read by the AI itself, so they work the same whatever language you talk to it in.
@@ -57,6 +59,8 @@ Install [Rust](https://www.rust-lang.org/tools/install) (a version that supports
   - Presets for logos (3 to 24), for AI drawing and precise tracing (**32 / 48 / 64 / 96**) and for photo-like mosaics (**128 / 192 / 256**). Logarithmic slider and zoom up to 1600%.
   - Square, hexagon, radial and brick grids go up to 256; the other types are capped so a grid stays under about 70,000 cells. Fill meshes are rebuilt only when something changes, and the finished-look preview is built on a background thread once editing settles. Above density 64, the slider applies when you release it.
   - Limits at high density: changing the density pauses for 0.5 to 1 second while the grid is rebuilt and the drawing is transferred, and a file fully painted at density 256 is about 3 MB.
+
+![17 Grid Types and Construction Guides](docs/images/grids-catalog.png)
 - **Painting and editing**:
   - Click or drag to paint (fast drags are interpolated), eraser, bucket fill, eyedropper.
   - Pen and eraser sizes (1 to 5, remembered separately, shown at the cursor, and working with symmetry).
@@ -91,6 +95,8 @@ Install [Rust](https://www.rust-lang.org/tools/install) (a version that supports
   - Open a file from the command line with `grid-mon.exe <path>` (saved documents, recipes or images). The app icon is embedded.
   - SVG paths get `id="color-rrggbb"` per colour, so design tools can handle each colour separately.
   - **Favicon set export**: `favicon.ico` (16/32/48/256 px) plus 16/32/180/192/512/1024 px PNGs.
+
+![Non-destructive Finish Effects Comparison (Round Fillet, Chamfer, Outline Smoothing)](docs/images/finish-effects.png)
 
 ## Project structure
 

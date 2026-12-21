@@ -1344,5 +1344,52 @@
     "uploaded_images": [],
     "notes": "パス 2 の T 字接合処理では、同色の別セル同士の T 字接合でもレイ相殺を正しく行うため「セル自身の頂点のみスキップ」する設計にした。",
     "artifacts": []
+  },
+  {
+    "timestamp": "2026-12-21T23:50:18+09:00",
+    "user_request_summary": "各グリッド向けの検証・紹介用画像を改めて作成し、README 等へ一緒に掲載することの可否と対応の依頼。",
+    "task_summary": "docs/images/ に grid-mon-cli で実レンダリングした軽量 PNG 3 枚（hero-showcase.png 61.0KB / grids-catalog.png 85.9KB / finish-effects.png 46.1KB、合計 193.0KB）を生成・目視確認（iso・sunburst・rings の見栄えを磨き上げ再生成）し、README.md および README.en.md の各セクションへ組み込んだ。ユーザーがコミット前に確認できるよう、プレビュー用アーティファクト（readme-visuals.md）を作成し未コミット状態で提示した。",
+    "ai_interpretation": "つまり、Grid-Mon の多彩なグリッドや仕上がり効果が一目で伝わるビジュアル資産を実出力ベースで用意し、GitHub の README 上でそのまま綺麗に見せられる構成に整えてほしいということですね。",
+    "status": "completed",
+    "duration_minutes": 4,
+    "files_changed": [
+      "docs/images/hero-showcase.png",
+      "docs/images/grids-catalog.png",
+      "docs/images/finish-effects.png",
+      "README.md",
+      "README.en.md",
+      "agent-work-log.json"
+    ],
+    "executed_actions": [
+      "Windows 日本語フォント（YuGothB/YuGothM）を用いた画像生成スクリプト（make_readme_images.py）を作成し、grid-mon-cli で全作例を実レンダリング",
+      "hero-showcase.png（61.0KB）・grids-catalog.png（85.9KB）・finish-effects.png（46.1KB）を 256 色減色最適化 PNG として docs/images/ へ出力",
+      "3 枚すべてを目視確認し、iso・sunburst・rings の 3 パネルをより見栄えの良い作例へ改善・再生成して再確認",
+      "README.md と README.en.md の 3 箇所（冒頭ショーケース・グリッド一覧直後・書き出し節末尾）へ相対パス画像を組み込み",
+      "確認用アーティファクト readme-visuals.md を作成し、agent-work-log.json に作業履歴を記録（コミット・Push は確認待ち）"
+    ],
+    "uploaded_images": [],
+    "notes": "scripts/package.ps1 は docs/*.md のみをコピーする構成のため、docs/images/ に画像を置いても配布 zip の容量は増えない。",
+    "artifacts": [
+      "readme-visuals.md"
+    ]
+  },
+  {
+    "timestamp": "2026-12-21T23:52:58+09:00",
+    "user_request_summary": "作成した README 用のビジュアル画像 3 枚と日英 README の変更をコミット・Push する依頼。",
+    "task_summary": "docs/images/ 配下の画像 3 枚（hero-showcase.png / grids-catalog.png / finish-effects.png）、README.md、README.en.md、および agent-work-log.json をコミットして origin/main へ Push を完了した。",
+    "ai_interpretation": "つまり、プレビュー確認で画像と README の仕上がりに問題なかったため、公開リポジトリへ反映して GitHub のトップページ上でも表示される状態にしてほしいということですね。",
+    "status": "completed",
+    "duration_minutes": 1,
+    "files_changed": [
+      "agent-work-log.json"
+    ],
+    "executed_actions": [
+      "agent-work-log.json にコミット・Push 作業を記録",
+      "docs/images/・README.md・README.en.md・agent-work-log.json をステージしてコミット",
+      "git push origin main を実行し、git status --short でクリーン状態を確認"
+    ],
+    "uploaded_images": [],
+    "notes": "3 枚の画像合計は 193.0 KB で、配布 zip のサイズには影響しない。",
+    "artifacts": []
   }
 ]
