@@ -470,3 +470,91 @@ fn outline_smoothing_diagonal_curve_and_multicolor_pinning() {
         max_y - min_y
     );
 }
+
+#[test]
+fn brick_t_junction_pinning_and_curve_fillet_corner_filter() {
+    use gridmark_core::document::Background;
+    use gridmark_core::export_common::{
+        SmoothMode, SmoothScope, build_vertex_color_counts, collect_fillet_corners,
+        merged_shapes_for_export, typical_cell_size,
+    };
+    use gridmark_core::export_png::render_rgba_premultiplied_with_options;
+    use gridmark_core::script::{Recipe, apply_recipe};
+
+    // 1. brick グリッド（段ズレで 3 色 T 字接合が発生する）で A1 / A2 と同じ 3 色構成を作る
+    let recipe_json = r##"{
+        "grid": {"type": "brick", "density": 10},
+        "background": "white",
+        "ops": [
+            {"op": "rect", "from": [0.1, 0.1], "to": [0.9, 0.5], "color": "#1e3a8a"},
+            {"op": "rect", "from": [0.1, 0.5], "to": [0.9, 0.9], "color": "#f97316"},
+            {"op": "rect", "from": [0.35, 0.35], "to": [0.65, 0.65], "color": "#10b981"}
+        ]
+    }"##;
+    let mut doc = Document {
+        background: Background::White,
+        ..Document::default()
+    };
+    apply_recipe(&mut doc, &Recipe::from_json_str(recipe_json).unwrap());
+    let cells = generate_cells(&doc.grid);
+
+    // Outer / All のどちらでも緑周辺の内部領域に白い隙間ピクセルが 0 個であること
+    for scope in [SmoothScope::Outer, SmoothScope::All] {
+        let opts = ExportOptions {
+            smooth_mode: SmoothMode::Curve,
+            smooth_scope: scope,
+            smooth_strength: 0.8,
+            ..ExportOptions::default()
+        };
+        let (size, rgba) =
+            render_rgba_premultiplied_with_options(&doc, &cells, 256, &opts).unwrap();
+        let mut white_gaps = 0usize;
+        for y in 70..185 {
+            for x in 75..180 {
+                let idx = ((y * size + x) * 4) as usize;
+                let (r, g, b) = (rgba[idx], rgba[idx + 1], rgba[idx + 2]);
+                if r > 240 && g > 240 && b > 240 {
+                    white_gaps += 1;
+                }
+            }
+        }
+        assert_eq!(
+            white_gaps, 0,
+            "brick 3色 T 字接合（{scope:?}）で内部に白い隙間が出ないこと（white_gaps={white_gaps}）"
+        );
+    }
+
+    // 2. Curve ON 時に collect_fillet_corners が緩やかな曲線頂点（>165°）を除外する
+    let mut sq = Document {
+        grid: GridParams {
+            grid_type: GridType::Square,
+            density: 12,
+        },
+        export: ExportOptions {
+            smooth_mode: SmoothMode::Curve,
+            smooth_scope: SmoothScope::Outer,
+            smooth_strength: 1.0,
+            ..ExportOptions::default()
+        },
+        ..Document::default()
+    };
+    for r in 2..10 {
+        for c in 2..10 {
+            sq.fills.insert(format!("s-{r}-{c}"), "#0f766e".into());
+        }
+    }
+    let sq_cells = generate_cells(&sq.grid);
+    let sq_counts = build_vertex_color_counts(&sq.fills, &sq_cells);
+    let sq_group: Vec<&_> = sq_cells
+        .iter()
+        .filter(|c| sq.fills.contains_key(&c.id))
+        .collect();
+    let raw_shapes = merged_shapes_for_export(&sq_group, &sq.export, typical_cell_size(&sq_cells), &sq_counts);
+    let raw_vertex_count: usize = raw_shapes.iter().flatten().map(Vec::len).sum();
+    let filtered_corners = collect_fillet_corners(&sq, &sq_cells, &sq.export);
+    assert!(
+        filtered_corners.len() < raw_vertex_count,
+        "緩やかな曲線頂点が角丸ハンドル対象から除外される（filtered={} < raw={raw_vertex_count}）",
+        filtered_corners.len()
+    );
+}

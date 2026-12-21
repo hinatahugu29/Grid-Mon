@@ -972,53 +972,58 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
         }
         // 外殻スムージング（ドット絵の階段を滑らかな斜め線・曲線へ非破壊変換）
         ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.small("外殻:");
-            ui.selectable_value(
-                &mut state.doc.export.smooth_mode,
-                SmoothMode::Off,
-                "オフ",
-            );
-            ui.selectable_value(
-                &mut state.doc.export.smooth_mode,
-                SmoothMode::Diagonal,
-                "斜めつなぎ",
-            )
-            .on_hover_text("1〜2マスの階段を斜め線で滑らかに繋ぎ、長い直線・直角はシャープに保ちます");
-            ui.selectable_value(
-                &mut state.doc.export.smooth_mode,
-                SmoothMode::Curve,
-                "曲線",
-            )
-            .on_hover_text("輪郭を滑らかな曲線（Chaikin スムージング）で有機的に繋ぎます");
-        });
-        if state.doc.export.smooth_mode != SmoothMode::Off {
+        ui.add_enabled_ui(state.doc.export.merge_same_color, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.small("範囲:");
+                ui.small("外殻:");
                 ui.selectable_value(
-                    &mut state.doc.export.smooth_scope,
-                    SmoothScope::Outer,
-                    "外殻のみ",
-                )
-                .on_hover_text("背景と接する外周だけ滑らかにし、多色の色境目に隙間を作りません");
+                    &mut state.doc.export.smooth_mode,
+                    SmoothMode::Off,
+                    "オフ",
+                );
                 ui.selectable_value(
-                    &mut state.doc.export.smooth_scope,
-                    SmoothScope::All,
-                    "全体",
+                    &mut state.doc.export.smooth_mode,
+                    SmoothMode::Diagonal,
+                    "斜めつなぎ",
                 )
-                .on_hover_text("色同士の境界も同期して滑らかにします（3色交差点は固定）");
+                .on_hover_text("1〜2マスの階段を斜め線で滑らかに繋ぎ、長い直線・直角はシャープに保ちます");
+                ui.selectable_value(
+                    &mut state.doc.export.smooth_mode,
+                    SmoothMode::Curve,
+                    "曲線",
+                )
+                .on_hover_text("輪郭を滑らかな曲線（Chaikin スムージング）で有機的に繋ぎます");
             });
-            let mut sm_pct = (state.doc.export.smooth_strength * 100.0).round() as u32;
-            if ui
-                .add(
-                    egui::Slider::new(&mut sm_pct, 10..=100)
-                        .suffix("%")
-                        .text("滑らかさ"),
-                )
-                .changed()
-            {
-                state.doc.export.smooth_strength = sm_pct as f64 / 100.0;
+            if state.doc.export.smooth_mode != SmoothMode::Off {
+                ui.horizontal_wrapped(|ui| {
+                    ui.small("範囲:");
+                    ui.selectable_value(
+                        &mut state.doc.export.smooth_scope,
+                        SmoothScope::Outer,
+                        "外殻のみ",
+                    )
+                    .on_hover_text("背景と接する外周だけ滑らかにし、多色の色境目に隙間を作りません");
+                    ui.selectable_value(
+                        &mut state.doc.export.smooth_scope,
+                        SmoothScope::All,
+                        "全体",
+                    )
+                    .on_hover_text("色同士の境界も同期して滑らかにします（3色交差点は固定）");
+                });
+                let mut sm_pct = (state.doc.export.smooth_strength * 100.0).round() as u32;
+                if ui
+                    .add(
+                        egui::Slider::new(&mut sm_pct, 10..=100)
+                            .suffix("%")
+                            .text("滑らかさ"),
+                    )
+                    .changed()
+                {
+                    state.doc.export.smooth_strength = sm_pct as f64 / 100.0;
+                }
             }
+        });
+        if !state.doc.export.merge_same_color {
+            ui.small("※「同色セルを結合」がオンのとき有効");
         }
         ui.horizontal_wrapped(|ui| {
             ui.small(i18n::LABEL_PNG_SIZE);

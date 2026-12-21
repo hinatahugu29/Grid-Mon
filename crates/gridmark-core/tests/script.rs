@@ -335,3 +335,53 @@ fn transform_flip_with_shift_and_guides_only_bucket() {
     apply_recipe(&mut doc2, &Recipe::from_json_str(guide_bucket).unwrap());
     assert_eq!(doc2.fills.len(), 3, "3領域のみが色分けされ外側は塗られない");
 }
+
+#[test]
+fn describe_includes_export_and_guides_and_warnings_fire() {
+    use gridmark_core::script::summary_text;
+
+    // 1. guides_only: true かつ guides が空のとき警告が出る
+    let empty_guides = r##"{
+        "guides_only": true,
+        "guides": [],
+        "ops": [{"op": "point", "at": [0.5, 0.5], "color": "#dc2626"}]
+    }"##;
+    let mut doc = Document::default();
+    let rep = apply_recipe(&mut doc, &Recipe::from_json_str(empty_guides).unwrap());
+    assert!(
+        rep.warnings.iter().any(|w| w.contains("guides_only")),
+        "空ガイド warning が必要: {:?}",
+        rep.warnings
+    );
+    let text = summary_text(&doc, 0);
+    assert!(text.contains("作図ガイド: 0 件（ガイドのみモード）"), "{text}");
+
+    // 2. merge_same_color: false かつ smooth_mode: curve のとき警告＆書き出し設定出力
+    let nomerge_smooth = r##"{
+        "export": {
+            "merge_same_color": false,
+            "smooth_mode": "curve",
+            "smooth_scope": "all",
+            "smooth_strength": 0.6,
+            "corner": 0.25,
+            "gap": 0.05,
+            "trim": true,
+            "padding": 0.15
+        },
+        "ops": [{"op": "point", "at": [0.5, 0.5], "color": "#0f766e"}]
+    }"##;
+    let mut doc2 = Document::default();
+    let rep2 = apply_recipe(&mut doc2, &Recipe::from_json_str(nomerge_smooth).unwrap());
+    assert!(
+        rep2.warnings.iter().any(|w| w.contains("merge_same_color")),
+        "非結合スムージング warning が必要: {:?}",
+        rep2.warnings
+    );
+    let text2 = summary_text(&doc2, 0);
+    assert!(text2.contains("書き出し設定:"), "{text2}");
+    assert!(text2.contains("結合=オフ"), "{text2}");
+    assert!(text2.contains("外殻=curve(all, 60%)"), "{text2}");
+    assert!(text2.contains("角丸=25%"), "{text2}");
+    assert!(text2.contains("隙間=5%"), "{text2}");
+    assert!(text2.contains("トリム(余白15%)"), "{text2}");
+}

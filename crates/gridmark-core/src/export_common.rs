@@ -279,26 +279,176 @@ fn vertex_key(p: Point) -> VertexKey {
     ((p[0] * 100.0).round() as i64, (p[1] * 100.0).round() as i64)
 }
 
-/// 塗り済みセル群から、各頂点に接している色の数を集計する。
+/// 点 `q` から線分 `a`–`b` までの距離が `eps` 以下か判定する。
+fn point_on_segment(q: Point, a: Point, b: Point, eps: f64) -> bool {
+    let abx = b[0] - a[0];
+    let aby = b[1] - a[1];
+    let len_sq = abx * abx + aby * aby;
+    if len_sq < 1e-12 {
+        return (q[0] - a[0]).hypot(q[1] - a[1]) <= eps;
+    }
+    let t = ((q[0] - a[0]) * abx + (q[1] - a[1]) * aby) / len_sq;
+    if !(-1e-6..=1.0 + 1e-6).contains(&t) {
+        return false;
+    }
+    let tc = t.clamp(0.0, 1.0);
+    let px = a[0] + abx * tc;
+    let py = a[1] + aby * tc;
+    (q[0] - px).hypot(q[1] - py) <= eps
+}
+
+/// 塗り済みセル群から、各頂点に接している色の数を集計する（T 字接合の辺上頂点も含む）。
 pub fn build_vertex_color_counts(fills: &Fills, cells: &[Cell]) -> VertexColorCounts {
     let mut map: HashMap<VertexKey, HashSet<&str>> = HashMap::new();
+    let mut unique_pts: HashMap<VertexKey, Point> = HashMap::new();
+    let mut painted: Vec<(&Cell, &str)> = Vec::new();
+
     for cell in cells {
         let Some(hex) = fills.get(&cell.id) else {
             continue;
         };
+        let color = hex.as_str();
+        painted.push((cell, color));
         for &p in &cell.points {
-            map.entry(vertex_key(p)).or_default().insert(hex.as_str());
+            let k = vertex_key(p);
+            map.entry(k).or_default().insert(color);
+            unique_pts.entry(k).or_insert(p);
         }
     }
+
+    // パス 2: brick や任意ガイド等の T 字接合（他色セルの辺の途中に乗る頂点）を共有色として追加する。
+    if !painted.is_empty() && !unique_pts.is_empty() {
+        let bucket = typical_cell_size(cells).max(1.0);
+        let eps = 0.05_f64;
+        let mut grid: HashMap<(i64, i64), Vec<(VertexKey, Point)>> = HashMap::new();
+        for (vk, p) in unique_pts {
+            let bx = (p[0] / bucket).floor() as i64;
+            let by = (p[1] / bucket).floor() as i64;
+            grid.entry((bx, by)).or_default().push((vk, p));
+        }
+
+        for (cell, color) in painted {
+            let pts = &cell.points;
+            let m = pts.len();
+            if m < 3 {
+                continue;
+            }
+            let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+            let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for &p in pts {
+                min_x = min_x.min(p[0]);
+                min_y = min_y.min(p[1]);
+                max_x = max_x.max(p[0]);
+                max_y = max_y.max(p[1]);
+            }
+            let x0 = ((min_x - eps) / bucket).floor() as i64;
+            let x1 = ((max_x + eps) / bucket).floor() as i64;
+            let y0 = ((min_y - eps) / bucket).floor() as i64;
+            let y1 = ((max_y + eps) / bucket).floor() as i64;
+
+            for by in y0..=y1 {
+                for bx in x0..=x1 {
+                    let Some(cands) = grid.get(&(bx, by)) else {
+                        continue;
+                    };
+                    for &(vk, q) in cands {
+                        if q[0] < min_x - eps
+                            || q[0] > max_x + eps
+                            || q[1] < min_y - eps
+                            || q[1] > max_y + eps
+                        {
+                            continue;
+                        }
+                        if map.get(&vk).is_some_and(|s| s.contains(color)) {
+                            continue;
+                        }
+                        let on_edge = (0..m).any(|i| {
+                            let a = pts[i];
+                            let b = pts[(i + 1) % m];
+                            point_on_segment(q, a, b, eps)
+                        });
+                        if on_edge {
+                            map.entry(vk).or_default().insert(color);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     map.into_iter().map(|(k, s)| (k, s.len())).collect()
 }
 
-fn is_vertex_pinned(p: Point, counts: &VertexColorCounts, scope: SmoothScope) -> bool {
-    let n = counts.get(&vertex_key(p)).copied().unwrap_or(1);
+fn is_count_pinned(n: usize, scope: SmoothScope) -> bool {
     match scope {
         SmoothScope::Outer => n >= 2,
         SmoothScope::All => n >= 3,
     }
+}
+
+fn is_vertex_pinned(p: Point, counts: &VertexColorCounts, scope: SmoothScope) -> bool {
+    let n = counts.get(&vertex_key(p)).copied().unwrap_or(1);
+    is_count_pinned(n, scope)
+}
+
+/// 各辺の途中（端点以外）に乗っているピン留め対象頂点を挿入して辺を分割する。
+/// これにより、T 字接合先の長い辺が隣色と共有する角で分割され、スムージング時の曲率・隙間が完全一致する。
+fn split_contour_at_pins(
+    contour: &[Point],
+    pin_grid: &HashMap<(i64, i64), Vec<Point>>,
+    bucket: f64,
+) -> Vec<Point> {
+    let n = contour.len();
+    if n < 3 || pin_grid.is_empty() {
+        return contour.to_vec();
+    }
+    let eps = 0.08_f64;
+    let mut out: Vec<Point> = Vec::with_capacity(n);
+    for i in 0..n {
+        let a = contour[i];
+        let b = contour[(i + 1) % n];
+        out.push(a);
+
+        let min_x = a[0].min(b[0]) - eps;
+        let max_x = a[0].max(b[0]) + eps;
+        let min_y = a[1].min(b[1]) - eps;
+        let max_y = a[1].max(b[1]) + eps;
+        let x0 = (min_x / bucket).floor() as i64;
+        let x1 = (max_x / bucket).floor() as i64;
+        let y0 = (min_y / bucket).floor() as i64;
+        let y1 = (max_y / bucket).floor() as i64;
+
+        let mut mids: Vec<(f64, Point)> = Vec::new();
+        for by in y0..=y1 {
+            for bx in x0..=x1 {
+                let Some(cands) = pin_grid.get(&(bx, by)) else {
+                    continue;
+                };
+                for &q in cands {
+                    if q[0] < min_x || q[0] > max_x || q[1] < min_y || q[1] > max_y {
+                        continue;
+                    }
+                    let da = (q[0] - a[0]).hypot(q[1] - a[1]);
+                    let db = (q[0] - b[0]).hypot(q[1] - b[1]);
+                    if da > eps && db > eps && point_on_segment(q, a, b, eps) {
+                        mids.push((da, q));
+                    }
+                }
+            }
+        }
+        if !mids.is_empty() {
+            mids.sort_by(|u, v| u.0.total_cmp(&v.0));
+            for (_, q) in mids {
+                if out
+                    .last()
+                    .is_none_or(|&prev| (q[0] - prev[0]).hypot(q[1] - prev[1]) > eps)
+                {
+                    out.push(q);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// 同一直線上にある冗長な中間頂点を除去する（`pinned` に該当する頂点は保護する）。
@@ -542,8 +692,21 @@ pub fn merged_shapes_for_export(
 
     // 1. 外殻スムージング（斜めつなぎ / 曲線）
     if options.smooth_mode != SmoothMode::Off && options.smooth_strength > 1e-4 {
+        let bucket = cell_size.max(1.0);
+        let mut pin_grid: HashMap<(i64, i64), Vec<Point>> = HashMap::new();
+        for (&(kx, ky), &n) in counts {
+            if is_count_pinned(n, options.smooth_scope) {
+                let p = [kx as f64 / 100.0, ky as f64 / 100.0];
+                let bx = (p[0] / bucket).floor() as i64;
+                let by = (p[1] / bucket).floor() as i64;
+                pin_grid.entry((bx, by)).or_default().push(p);
+            }
+        }
         for shape in &mut shapes {
             for contour in shape.iter_mut() {
+                if !pin_grid.is_empty() {
+                    *contour = split_contour_at_pins(contour, &pin_grid, bucket);
+                }
                 let next = smooth_contour(
                     contour,
                     options.smooth_mode,
@@ -923,10 +1086,27 @@ pub fn collect_fillet_corners(
                     let prev = contour[(i + n - 1) % n];
                     let cur = contour[i];
                     let next = contour[(i + 1) % n];
+                    let lp = (prev[0] - cur[0]).hypot(prev[1] - cur[1]);
+                    let ln = (next[0] - cur[0]).hypot(next[1] - cur[1]);
+                    if lp < 1e-9 || ln < 1e-9 {
+                        continue;
+                    }
                     let u = [cur[0] - prev[0], cur[1] - prev[1]];
                     let v = [next[0] - cur[0], next[1] - cur[1]];
                     let cross = u[0] * v[1] - u[1] * v[0];
                     let is_outer = cross > 0.0;
+
+                    let ov = find_corner_override(&doc.corner_overrides, cur, cell_size);
+                    if ov.is_none() {
+                        let dp = [(prev[0] - cur[0]) / lp, (prev[1] - cur[1]) / lp];
+                        let dn = [(next[0] - cur[0]) / ln, (next[1] - cur[1]) / ln];
+                        let dot = (dp[0] * dn[0] + dp[1] * dn[1]).clamp(-1.0, 1.0);
+                        let theta = dot.acos();
+                        // 緩やかな曲線上の折れ点（約 165°以上）や折り返し（約 2°以下）はハンドル対象外にする
+                        if !(0.035..=2.88).contains(&theta) {
+                            continue;
+                        }
+                    }
 
                     // 既存の角とほぼ同一点なら重複追加しない
                     if out
@@ -935,7 +1115,6 @@ pub fn collect_fillet_corners(
                     {
                         continue;
                     }
-                    let ov = find_corner_override(&doc.corner_overrides, cur, cell_size);
                     let (effective_radius, style, has_override) = if let Some(ov) = ov {
                         (ov.radius, ov.style.unwrap_or(options.corner_style), true)
                     } else {

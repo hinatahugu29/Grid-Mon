@@ -750,6 +750,18 @@ pub fn apply_recipe(doc: &mut Document, recipe: &Recipe) -> ApplyReport {
             report.ops_applied += 1;
         }
     }
+    if doc.guides_only && doc.guides.is_empty() {
+        report.warnings.push(
+            "guides_only が true ですが作図ガイドが空のため、ベースグリッドを使用しています"
+                .into(),
+        );
+    }
+    if !doc.export.merge_same_color && doc.export.smooth_mode != SmoothMode::Off {
+        report.warnings.push(
+            "merge_same_color が false のため、外殻スムージング（smooth_mode）は適用されません"
+                .into(),
+        );
+    }
     report
 }
 
@@ -1370,6 +1382,46 @@ pub fn describe_document(doc: &Document, ctx: &GridContext) -> String {
                     ""
                 },
             );
+        }
+    }
+    if !doc.guides.is_empty() || doc.guides_only {
+        let mode_note = if doc.guides_only {
+            "（ガイドのみモード）"
+        } else {
+            ""
+        };
+        let _ = writeln!(s, "作図ガイド: {} 件{mode_note}", doc.guides.len());
+    }
+    if !doc.export.is_default() {
+        let mut items: Vec<String> = Vec::new();
+        if !doc.export.merge_same_color {
+            items.push("結合=オフ".into());
+        }
+        if doc.export.smooth_mode != SmoothMode::Off {
+            let mode = serde_plain(&doc.export.smooth_mode);
+            let scope = serde_plain(&doc.export.smooth_scope);
+            let pct = (doc.export.smooth_strength * 100.0).round() as i32;
+            items.push(format!("外殻={mode}({scope}, {pct}%)"));
+        }
+        if doc.export.corner > 0.0 {
+            let pct = (doc.export.corner * 100.0).round() as i32;
+            let style = serde_plain(&doc.export.corner_style);
+            let target = serde_plain(&doc.export.corner_target);
+            items.push(format!("角丸={pct}%({style}/{target})"));
+        }
+        if doc.export.gap > 0.0 {
+            let pct = (doc.export.gap * 100.0).round() as i32;
+            items.push(format!("隙間={pct}%"));
+        }
+        if doc.export.trim {
+            let pct = (doc.export.padding * 100.0).round() as i32;
+            items.push(format!("トリム(余白{pct}%)"));
+        }
+        if doc.export.layer_groups {
+            items.push("レイヤー別SVG".into());
+        }
+        if !items.is_empty() {
+            let _ = writeln!(s, "書き出し設定: {}", items.join(", "));
         }
     }
     let _ = writeln!(
