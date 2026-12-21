@@ -558,3 +558,102 @@ fn brick_t_junction_pinning_and_curve_fillet_corner_filter() {
         filtered_corners.len()
     );
 }
+
+#[test]
+fn checkerboard_2color_saddle_and_outer_t_junction_no_gaps() {
+    use gridmark_core::document::Background;
+    use gridmark_core::export_common::{
+        SmoothMode, SmoothScope, build_vertex_color_counts, merged_shapes_for_export,
+        typical_cell_size,
+    };
+    use gridmark_core::export_png::render_rgba_premultiplied_with_options;
+    use gridmark_core::script::{Recipe, apply_recipe};
+
+    // 1. 2 色市松模様（2x2 ブロック、行 1..7 x 列 2..6）で X 字サドル点と外周 2 色 T 字点を検証
+    let checker_recipe = r##"{
+        "grid": {"type": "square", "density": 8},
+        "background": "white",
+        "ops": [
+            {"op": "text", "legend": {"a": "#1e3a8a", "b": "#f97316"}, "rows": [
+                "........",
+                "..aabb..",
+                "..aabb..",
+                "..bbaa..",
+                "..bbaa..",
+                "..aabb..",
+                "..aabb..",
+                "........"
+            ]}
+        ]
+    }"##;
+    let mut doc = Document {
+        background: Background::White,
+        ..Document::default()
+    };
+    apply_recipe(&mut doc, &Recipe::from_json_str(checker_recipe).unwrap());
+    let cells = generate_cells(&doc.grid);
+
+    for mode in [SmoothMode::Curve, SmoothMode::Diagonal] {
+        let opts = ExportOptions {
+            smooth_mode: mode,
+            smooth_scope: SmoothScope::All,
+            smooth_strength: 1.0,
+            ..ExportOptions::default()
+        };
+        let (size, rgba) =
+            render_rgba_premultiplied_with_options(&doc, &cells, 256, &opts).unwrap();
+        let mut white_gaps = 0usize;
+        for y in 60..196 {
+            for x in 80..176 {
+                let idx = ((y * size + x) * 4) as usize;
+                let (r, g, b) = (rgba[idx], rgba[idx + 1], rgba[idx + 2]);
+                if r > 240 && g > 240 && b > 240 {
+                    white_gaps += 1;
+                }
+            }
+        }
+        assert_eq!(
+            white_gaps, 0,
+            "2色市松模様（{mode:?}, All）で内部に白い穴・隙間が出ないこと（white_gaps={white_gaps}）"
+        );
+    }
+
+    // 2. 内部に完全に囲まれた 2 色パーツは SmoothScope::All + Curve で従来通り滑らかに曲線化される
+    let mut nested = Document {
+        grid: GridParams {
+            grid_type: GridType::Square,
+            density: 8,
+        },
+        ..Document::default()
+    };
+    for r in 1..7 {
+        for c in 1..7 {
+            let color = if (3..5).contains(&r) && (3..5).contains(&c) {
+                "#f97316"
+            } else {
+                "#0f766e"
+            };
+            nested.fills.insert(format!("s-{r}-{c}"), color.into());
+        }
+    }
+    let n_cells = generate_cells(&nested.grid);
+    let n_counts = build_vertex_color_counts(&nested.fills, &n_cells);
+    let inner_group: Vec<&_> = n_cells
+        .iter()
+        .filter(|c| nested.fills.get(&c.id).map(String::as_str) == Some("#f97316"))
+        .collect();
+    let opts = ExportOptions {
+        smooth_mode: SmoothMode::Curve,
+        smooth_scope: SmoothScope::All,
+        smooth_strength: 0.8,
+        ..ExportOptions::default()
+    };
+    let inner_shapes =
+        merged_shapes_for_export(&inner_group, &opts, typical_cell_size(&n_cells), &n_counts);
+    assert_eq!(inner_shapes.len(), 1);
+    assert!(
+        inner_shapes[0][0].len() > 4,
+        "内部に囲まれた 2 色パーツは SmoothScope::All + Curve で滑らかに曲線化される（len={}）",
+        inner_shapes[0][0].len()
+    );
+}

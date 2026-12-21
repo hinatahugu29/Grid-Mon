@@ -1,6 +1,6 @@
 //! SVG / PNG 共通の書き出し設定（同色結合・余白トリム・パディング・セル間の隙間・フィレット・面取り）。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::float::simplify::SimplifyShape;
@@ -297,9 +297,51 @@ fn point_on_segment(q: Point, a: Point, b: Point, eps: f64) -> bool {
     (q[0] - px).hypot(q[1] - py) <= eps
 }
 
-/// 塗り済みセル群から、各頂点に接している色の数を集計する（T 字接合の辺上頂点も含む）。
+fn toggle_ray(rays: &mut Vec<[f64; 2]>, dir: [f64; 2]) {
+    if let Some(pos) = rays
+        .iter()
+        .position(|r| r[0] * dir[0] + r[1] * dir[1] > 0.999)
+    {
+        rays.swap_remove(pos);
+    } else {
+        rays.push(dir);
+    }
+}
+
+fn unit_dir(from: Point, to: Point) -> Option<[f64; 2]> {
+    let dx = to[0] - from[0];
+    let dy = to[1] - from[1];
+    let len = dx.hypot(dy);
+    (len > 1e-9).then(|| [dx / len, dy / len])
+}
+
+#[derive(Default)]
+struct VertexTopology<'a> {
+    color_rays: HashMap<&'a str, Vec<[f64; 2]>>,
+    all_rays: Vec<[f64; 2]>,
+}
+
+impl<'a> VertexTopology<'a> {
+    fn add_cell_rays(&mut self, color: &'a str, r1: Option<[f64; 2]>, r2: Option<[f64; 2]>) {
+        let entry = self.color_rays.entry(color).or_default();
+        if let Some(d) = r1 {
+            toggle_ray(entry, d);
+            toggle_ray(&mut self.all_rays, d);
+        }
+        if let Some(d) = r2 {
+            toggle_ray(entry, d);
+            toggle_ray(&mut self.all_rays, d);
+        }
+    }
+}
+
+/// 塗り済みセル群から、各頂点に接している色の実効数を集計する。
+///
+/// T 字接合（辺の途中に乗る頂点）のレイ相殺（mod 2 境界）も行い、
+/// `num_colors == 2` の場合でも「未塗り背景／外枠に接する 3 領域 T 字点」や
+/// 「同色が対角に分かれた 4 領域 X 字サドル点（市松模様）」は `3`（分岐点）として返す。
 pub fn build_vertex_color_counts(fills: &Fills, cells: &[Cell]) -> VertexColorCounts {
-    let mut map: HashMap<VertexKey, HashSet<&str>> = HashMap::new();
+    let mut topo_map: HashMap<VertexKey, VertexTopology<'_>> = HashMap::new();
     let mut unique_pts: HashMap<VertexKey, Point> = HashMap::new();
     let mut painted: Vec<(&Cell, &str)> = Vec::new();
 
@@ -307,16 +349,28 @@ pub fn build_vertex_color_counts(fills: &Fills, cells: &[Cell]) -> VertexColorCo
         let Some(hex) = fills.get(&cell.id) else {
             continue;
         };
+        let pts = &cell.points;
+        let m = pts.len();
+        if m < 3 {
+            continue;
+        }
         let color = hex.as_str();
         painted.push((cell, color));
-        for &p in &cell.points {
-            let k = vertex_key(p);
-            map.entry(k).or_default().insert(color);
-            unique_pts.entry(k).or_insert(p);
+        for i in 0..m {
+            let cur = pts[i];
+            let prev = pts[(i + m - 1) % m];
+            let next = pts[(i + 1) % m];
+            let vk = vertex_key(cur);
+            topo_map.entry(vk).or_default().add_cell_rays(
+                color,
+                unit_dir(cur, prev),
+                unit_dir(cur, next),
+            );
+            unique_pts.entry(vk).or_insert(cur);
         }
     }
 
-    // パス 2: brick や任意ガイド等の T 字接合（他色セルの辺の途中に乗る頂点）を共有色として追加する。
+    // パス 2: brick や任意ガイド等の T 字接合（辺の途中に乗る頂点）をレイ相殺して反映する。
     if !painted.is_empty() && !unique_pts.is_empty() {
         let bucket = typical_cell_size(cells).max(1.0);
         let eps = 0.05_f64;
@@ -330,9 +384,6 @@ pub fn build_vertex_color_counts(fills: &Fills, cells: &[Cell]) -> VertexColorCo
         for (cell, color) in painted {
             let pts = &cell.points;
             let m = pts.len();
-            if m < 3 {
-                continue;
-            }
             let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
             let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
             for &p in pts {
@@ -359,16 +410,22 @@ pub fn build_vertex_color_counts(fills: &Fills, cells: &[Cell]) -> VertexColorCo
                         {
                             continue;
                         }
-                        if map.get(&vk).is_some_and(|s| s.contains(color)) {
+                        if pts.iter().any(|&p| vertex_key(p) == vk) {
                             continue;
                         }
-                        let on_edge = (0..m).any(|i| {
+                        for i in 0..m {
                             let a = pts[i];
                             let b = pts[(i + 1) % m];
-                            point_on_segment(q, a, b, eps)
-                        });
-                        if on_edge {
-                            map.entry(vk).or_default().insert(color);
+                            let da = (q[0] - a[0]).hypot(q[1] - a[1]);
+                            let db = (q[0] - b[0]).hypot(q[1] - b[1]);
+                            if da > eps && db > eps && point_on_segment(q, a, b, eps) {
+                                topo_map.entry(vk).or_default().add_cell_rays(
+                                    color,
+                                    unit_dir(q, a),
+                                    unit_dir(q, b),
+                                );
+                                break;
+                            }
                         }
                     }
                 }
@@ -376,7 +433,22 @@ pub fn build_vertex_color_counts(fills: &Fills, cells: &[Cell]) -> VertexColorCo
         }
     }
 
-    map.into_iter().map(|(k, s)| (k, s.len())).collect()
+    topo_map
+        .into_iter()
+        .map(|(k, topo)| {
+            let num_colors = topo.color_rays.len();
+            let effective = if num_colors <= 1 {
+                1
+            } else if num_colors >= 3 {
+                num_colors
+            } else {
+                let touches_bg = !topo.all_rays.is_empty();
+                let is_saddle = topo.color_rays.values().any(|rays| rays.len() > 2);
+                if touches_bg || is_saddle { 3 } else { 2 }
+            };
+            (k, effective)
+        })
+        .collect()
 }
 
 fn is_count_pinned(n: usize, scope: SmoothScope) -> bool {
