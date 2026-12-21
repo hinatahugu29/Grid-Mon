@@ -1112,5 +1112,46 @@
     "uploaded_images": [],
     "notes": "SmoothScope::Outer では 2 色以上が共有する頂点を固定、SmoothScope::All では 3 色以上の分岐頂点のみ固定することで、どのモードでも多色境界に隙間が生じない設計にした。",
     "artifacts": []
+  },
+  {
+    "timestamp": "2026-12-21T20:15:00+09:00",
+    "user_request_summary": "v1.5.0（外殻スムージング追加）後の関連ドキュメント・MCP サーバー・CLI ヘルプ・配布設定の更新確認依頼。",
+    "task_summary": "README.md / README.en.md / docs/ai-guide.md / docs/ai-chat-prompt.md / docs/mcp-setup.md / crates/gridmark-cli/src/main.rs / mcp.rs / scripts/package.ps1 を一通り監査し、ドキュメント類・CLI ヘルプ・MCP 引数スキーマはほぼ完全に同期済みである一方、mcp.rs 内の 2 箇所の description 文言（apply_recipe の export 説明に smooth_* 記載抜け、trace_image の対応形式が PNG/JPEG のまま）のみ軽微な更新余地があることを報告した。",
+    "ai_interpretation": "つまり、v1.5.0 への版上げと外殻スムージング追加に伴い、人間向け・AI 向けのドキュメントや MCP ツール定義に古い表記や記載漏れが残っていないか総点検してほしいということですね。",
+    "status": "completed",
+    "duration_minutes": 1,
+    "files_changed": [
+      "agent-work-log.json"
+    ],
+    "executed_actions": [
+      "README.md、README.en.md、docs/ai-guide.md、docs/ai-chat-prompt.md、docs/mcp-setup.md のバージョン表記と smooth_* 記載を確認",
+      "crates/gridmark-cli/src/main.rs（USAGE）と mcp.rs（tool_list スキーマ・description）を精査",
+      "scripts/package.ps1 の同梱ファイル一覧を確認",
+      "agent-work-log.json に監査結果を記録"
+    ],
+    "uploaded_images": [],
+    "notes": "ドキュメント 5 ファイルおよび CLI/MCP の実動作スキーマは最新 v1.5.0 と完全整合。mcp.rs のツール説明文 2 箇所のみ軽微な追記候補あり。",
+    "artifacts": []
+  },
+  {
+    "timestamp": "2026-12-21T20:54:31+09:00",
+    "user_request_summary": "確認で見つかった mcp.rs のツール説明文 2 箇所の修正・リリース再ビルド・Push の依頼。",
+    "task_summary": "crates/gridmark-cli/src/mcp.rs の apply_recipe（export 説明に smooth_mode / smooth_scope / smooth_strength を追記）と trace_image（対応形式を PNG / JPEG / WebP / BMP に更新）の 2 箇所を修正し、Clippy・scripts/package.ps1 による全テスト＆リリース再ビルド＆配布 zip 更新・コミット・git push origin main まで完了した。",
+    "ai_interpretation": "つまり、MCP ツール一覧の説明文に残っていた細かな記載漏れも綺麗に解消し、配布パッケージとリモートリポジトリまで最新状態に揃えておきたいということですね。",
+    "status": "completed",
+    "duration_minutes": 3,
+    "files_changed": [
+      "crates/gridmark-cli/src/mcp.rs",
+      "agent-work-log.json"
+    ],
+    "executed_actions": [
+      "crates/gridmark-cli/src/mcp.rs の apply_recipe.export 説明文へ smooth_mode / smooth_scope / smooth_strength を追記",
+      "crates/gridmark-cli/src/mcp.rs の trace_image 説明文の対応形式を PNG / JPEG / WebP / BMP へ更新",
+      "cargo clippy --workspace --all-targets -- -D warnings（警告ゼロ）および scripts/package.ps1（全 71 リリース版テスト・リリースビルド・配布 zip 更新・スモークテスト）を実行",
+      "agent-work-log.json を更新し、コミットおよび git push origin main を実行"
+    ],
+    "uploaded_images": [],
+    "notes": "grid-mon-cli.exe のみの差分再ビルドのため短時間で完了。",
+    "artifacts": []
   }
 ]

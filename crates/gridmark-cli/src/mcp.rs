@@ -185,7 +185,7 @@ fn tool_list() -> Value {
                 "symmetry": {"type": "string", "enum": symmetries},
                 "background": {"type": "string", "enum": backgrounds},
                 "color": {"type": "string", "description": "最初の描画色 #rrggbb"},
-                "export": {"type": "object", "description": "書き出し設定（corner, corner_style, corner_target, gap, trim, padding, merge_same_color, layer_groups）"},
+                "export": {"type": "object", "description": "書き出し設定（smooth_mode, smooth_scope, smooth_strength, corner, corner_style, corner_target, gap, trim, padding, merge_same_color, layer_groups）"},
                 "guides": {"type": "array", "items": {"type": "object"}, "description": "作図ガイド図形（kind: circle/rect/line/polygon、0〜1 座標）。交差領域がそのまま塗れるセルになる"},
                 "guides_only": {"type": "boolean", "description": "true にするとベースグリッドを使わず作図ガイドだけで分割する（Logo Grid モード）"},
                 "preview": {"type": "boolean", "description": "true ならプレビュー画像も返す"}
@@ -193,7 +193,7 @@ fn tool_list() -> Value {
         },
         {
             "name": "trace_image",
-            "description": "画像（PNG / JPEG）を作業中の文書のグリッドへトレースし、マスの色に落とし込む（Undo で戻せる）。画像生成 AI の絵をモザイク画やロゴ風の図にするときに使う。編集中のレイヤーの塗りは置き換わる（new_layer で別レイヤーにできる）。結果の要約とプレビュー画像を返す。",
+            "description": "画像（PNG / JPEG / WebP / BMP）を作業中の文書のグリッドへトレースし、マスの色に落とし込む（Undo で戻せる）。画像生成 AI の絵をモザイク画やロゴ風の図にするときに使う。編集中のレイヤーの塗りは置き換わる（new_layer で別レイヤーにできる）。結果の要約とプレビュー画像を返す。",
             "inputSchema": {"type": "object", "properties": {
                 "path": {"type": "string", "description": "画像ファイルのパス（path か data のどちらかが必要）"},
                 "data": {"type": "string", "description": "画像の Base64（data:image/png;base64,... の形も可）"},
