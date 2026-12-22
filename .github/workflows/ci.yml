@@ -38,6 +38,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    # GitHub 側の macOS ランナー不足で取り消されることがあるため、macOS の結果では CI 全体を失敗にしない
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
