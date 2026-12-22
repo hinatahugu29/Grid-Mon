@@ -31,21 +31,14 @@ jobs:
             exit 1
           fi
 
-  # macOS・Linux でもビルドとテストが通るかを確かめる（配布は Windows 版だけ。実機での動作確認はしていない）
-  build-other-platforms:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    # GitHub 側の macOS ランナー不足で取り消されることがあるため、macOS の結果では CI 全体を失敗にしない
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+  # Linux でもビルドとテストが通るかを確かめる（配布は Windows 版だけ。macOS は other-platforms.yml）
+  build-linux:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux system libraries
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libwayland-dev \
