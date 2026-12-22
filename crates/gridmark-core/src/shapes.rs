@@ -51,7 +51,11 @@ pub fn shape_cell_indices(
             let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
             let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
             let (rx, ry) = ((x1 - x0) * 0.5, (y1 - y0) * 0.5);
-            for (idx, cell) in cells.iter().enumerate() {
+            let candidates = spatial.query_rect(x0, y0, x1, y1);
+            for idx in candidates {
+                let Some(cell) = cells.get(idx) else {
+                    continue;
+                };
                 if cell.points.len() < 3 {
                     continue;
                 }

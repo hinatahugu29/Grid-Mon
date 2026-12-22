@@ -241,6 +241,7 @@ grid-mon-cli guide                                            # このガイド
 `apply` に `--strict` を付けると、警告（読めない色・範囲外の座標など）があれば終了コード 2 で終わります。
 `apply` と `inspect` の `--text-size N` で文字の図の大きさ（4〜96、0 で表示しない）を変えられます。
 書き出しオプション（`--corner` / `--corner-style` / `--corner-target` / `--smooth` / `--smooth-scope` / `--smooth-strength` / `--gap` / `--trim` / `--padding` / `--no-merge` / `--layer-groups`）は、省略時は文書内の `export` 設定を引き継ぎ、指定した項目だけ上書きします。
+文書側の設定を打ち消すには `--no-trim` / `--merge` を使います。PNG の `--size` は 16〜8192 です（範囲外は丸めます）。
 
 ### MCP サーバー
 
@@ -252,6 +253,9 @@ grid-mon-cli guide                                            # このガイド
 サーバーは「作業中の文書」を 1 つ持ちます。`apply_recipe` は差分として描き足すので、
 少しずつ適用して `render_preview`（`smooth_mode` / `smooth_scope` / `smooth_strength` / `corner` / `corner_style` / `corner_target` / `gap` / `trim` 等も指定可）で確かめながら進められます。
 `export` では `format` に `svg` / `png` / `favicon`（ディレクトリ出力）を指定できます。
+画像の `size` は `render_preview` が 16〜2048、`export` が 16〜8192 です。
+「許可されたディレクトリ外のパス」というエラーは、ユーザーが読み書きできるフォルダーを制限しているという意味です。
+別の場所で試さず、使ってよいフォルダーをユーザーに確かめてください（相対パスはそのフォルダーが基準になります）。
 
 ## 9. 画像からトレースする（`trace_image` / `grid-mon-cli trace`）
 
@@ -270,6 +274,7 @@ grid-mon-cli guide                                            # このガイド
 - 編集中のレイヤーの塗りは置き換わります。今の絵を残したいときは `new_layer` を使います。
 - 密度の目安: 画像に近づけるなら 128〜256（`square`・`hex`・`polar`・`brick` が 256 まで）、ロゴ・アイコン風なら 24〜64。
 - 色数の目安: ロゴ・ポスター風なら 3〜8、写真に近づけるなら 16〜32、または 0。
+- 読み込める画像は 64 MiB まで、一辺 16384 px までです。
 - 元の画像は、正方形・はっきりした色・単純な背景（白や透明）ほどきれいに落とし込めます。
   画像生成 AI には「フラットな配色、白背景、中央に大きく」などと頼むと向いた絵になります。
 - トレースの後は `render_preview` で確かめ、`apply_recipe` で文字やマークを重ねたり、`replace_color` で色を整えたりできます。

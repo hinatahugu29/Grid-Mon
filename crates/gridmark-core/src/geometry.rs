@@ -485,11 +485,51 @@ impl SpatialIndex {
             .find(|&&idx| point_in_polygon(pt, &cells[idx].points))
             .copied()
     }
+
+    /// 指定矩形 `[min_x..=max_x, min_y..=max_y]` と重なるバケット内の候補セル番号を重複なしで昇順に返す。
+    pub fn query_rect(&self, min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> Vec<usize> {
+        if !min_x.is_finite()
+            || !min_y.is_finite()
+            || !max_x.is_finite()
+            || !max_y.is_finite()
+            || max_x < 0.0
+            || min_x > self.width
+            || max_y < 0.0
+            || min_y > self.height
+        {
+            return Vec::new();
+        }
+        let min_c = ((min_x / self.width) * self.cols as f64)
+            .floor()
+            .clamp(0.0, (self.cols - 1) as f64) as usize;
+        let max_c = ((max_x / self.width) * self.cols as f64)
+            .floor()
+            .clamp(0.0, (self.cols - 1) as f64) as usize;
+        let min_r = ((min_y / self.height) * self.rows as f64)
+            .floor()
+            .clamp(0.0, (self.rows - 1) as f64) as usize;
+        let max_r = ((max_y / self.height) * self.rows as f64)
+            .floor()
+            .clamp(0.0, (self.rows - 1) as f64) as usize;
+
+        let mut out = Vec::new();
+        for r in min_r..=max_r {
+            for c in min_c..=max_c {
+                out.extend_from_slice(&self.buckets[r * self.cols + c]);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
 }
 
 /// `#rrggbb` または `#rrggbbaa` 形式のカラー文字列を `[r, g, b, a]` に変換する。
 pub fn parse_hex_color(hex: &str) -> Option<[u8; 4]> {
     let s = hex.strip_prefix('#').unwrap_or(hex);
+    if !s.is_ascii() {
+        return None;
+    }
     match s.len() {
         6 => {
             let r = u8::from_str_radix(&s[0..2], 16).ok()?;

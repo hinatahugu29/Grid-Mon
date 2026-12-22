@@ -1,7 +1,7 @@
 //! ドキュメント状態、対称座標計算、Undo/Redo 履歴、JSON 保存/読込。
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::Path;
 
@@ -183,6 +183,13 @@ fn default_app_name() -> String {
     "grid-mon".to_string()
 }
 
+/// 保存形式の版。
+///
+/// - 1: 作図ガイドで切り分けたセルの ID が `g-`（三つの輪グリッドと共通）
+/// - 2: 同じく `guide-`
+pub const DOCUMENT_VERSION: u32 = 2;
+
+/// `version` のない保存ファイルは最初の版とみなす。
 fn default_version() -> u32 {
     1
 }
@@ -261,7 +268,7 @@ impl Default for Document {
     fn default() -> Self {
         Self {
             app: default_app_name(),
-            version: default_version(),
+            version: DOCUMENT_VERSION,
             grid: GridParams::default(),
             background: Background::Transparent,
             symmetry: Symmetry::None,
@@ -332,12 +339,15 @@ impl Document {
         Cow::Owned(out)
     }
 
-    /// 指定レイヤーの塗り（編集中のレイヤーなら `fills`）。
+    /// 指定レイヤーの塗り（編集中のレイヤーなら `fills`）。範囲外インデックス時は安全に `fills` を返す。
     pub fn layer_fills(&self, index: usize) -> &Fills {
         if self.layers.is_empty() || index == self.active_layer {
             &self.fills
         } else {
-            &self.layers[index].fills
+            self.layers
+                .get(index)
+                .map(|l| &l.fills)
+                .unwrap_or(&self.fills)
         }
     }
 
@@ -392,7 +402,7 @@ impl Document {
 
     /// 編集中のレイヤーを削除する（最後の 1 枚は削除できない）。
     pub fn remove_layer(&mut self) -> bool {
-        if self.layers.len() <= 1 {
+        if self.layers.len() <= 1 || self.active_layer >= self.layers.len() {
             return false;
         }
         self.layers.remove(self.active_layer);
@@ -403,7 +413,7 @@ impl Document {
 
     /// 編集中のレイヤーを上（+1）または下（-1）へ移動する。
     pub fn move_layer(&mut self, delta: isize) -> bool {
-        if self.layers.len() <= 1 {
+        if self.layers.len() <= 1 || self.active_layer >= self.layers.len() {
             return false;
         }
         let target = self.active_layer as isize + delta;
@@ -418,7 +428,10 @@ impl Document {
 
     /// 編集中のレイヤーを 1 つ下のレイヤーへ統合する（上のレイヤーの色が優先）。
     pub fn merge_layer_down(&mut self) -> bool {
-        if self.layers.len() <= 1 || self.active_layer == 0 {
+        if self.layers.len() <= 1
+            || self.active_layer == 0
+            || self.active_layer >= self.layers.len()
+        {
             return false;
         }
         let below = self.active_layer - 1;
@@ -477,6 +490,9 @@ impl Document {
         style: Option<CornerStyle>,
         cell_size: f64,
     ) {
+        if !pt[0].is_finite() || !pt[1].is_finite() || !radius.is_finite() {
+            return;
+        }
         let radius = radius.clamp(0.0, MAX_CORNER);
         let tol_sq = corner_override_tolerance(cell_size).powi(2);
         if let Some(ov) = self
@@ -507,10 +523,13 @@ impl Document {
         self.corner_overrides.len() != before
     }
 
-    /// 現在のグリッド種別に属する塗りだけを全消去する。
+    /// 現在のグリッド種別（および作図ガイド分割セル）に属する塗りだけを全消去する。
     pub fn clear_current_grid_fills(&mut self) {
         let prefix = format!("{}-", self.grid.grid_type.id_prefix());
-        self.fills.retain(|k, _| !k.starts_with(&prefix));
+        let clear_guide_cells = !self.guides.is_empty() || self.guides_only;
+        self.fills.retain(|k, _| {
+            !k.starts_with(&prefix) && !(clear_guide_cells && k.starts_with("guide-"))
+        });
     }
 
     /// 現在のグリッドで使われている色と使用セル数を返す（使用数降順）。
@@ -567,6 +586,14 @@ impl Document {
         }
         let mut doc: Document = serde_json::from_value(value)?;
         doc.grid.density = doc.grid.clamped_density();
+        // 非有限値（NaN/Inf）や範囲外値をサニタイズ
+        doc.export.sanitize();
+        doc.corner_overrides.retain(|ov| {
+            ov.x.is_finite() && ov.y.is_finite() && ov.radius.is_finite()
+        });
+        for ov in &mut doc.corner_overrides {
+            ov.radius = ov.radius.clamp(0.0, MAX_CORNER);
+        }
         if doc.layers.is_empty() {
             doc.active_layer = 0;
         } else {
@@ -578,7 +605,52 @@ impl Document {
                 doc.fills.entry(k).or_insert(v);
             }
         }
+        if doc.version < 2 {
+            doc.migrate_guide_cell_ids();
+        }
+        doc.version = doc.version.max(DOCUMENT_VERSION);
         Ok(doc)
+    }
+
+    /// 版 1 の保存ファイルで `g-` だったガイド分割セルの塗りを、今の `guide-` の ID へ移す。
+    fn migrate_guide_cell_ids(&mut self) {
+        let has_old_ids = |fills: &Fills| fills.keys().any(|k| k.starts_with("g-"));
+        if self.guides.is_empty()
+            || !(has_old_ids(&self.fills) || self.layers.iter().any(|l| has_old_ids(&l.fills)))
+        {
+            return;
+        }
+        let cells = self.generate_cells();
+        // 版 1 と同じ順・同じ規則で ID を振り直し、旧 ID と新 ID の対応を作る
+        // （三つの輪グリッドでは、切り分けられていないセルの `g-` と重なると連番が付いていた）
+        let mut used: HashSet<String> = cells
+            .iter()
+            .filter(|c| !c.id.starts_with("guide-"))
+            .map(|c| c.id.clone())
+            .collect();
+        let mut renames: Vec<(String, &str)> = Vec::new();
+        for cell in &cells {
+            let Some(rest) = cell.id.strip_prefix("guide-") else {
+                continue;
+            };
+            let base = format!("g-{rest}");
+            let mut old_id = base.clone();
+            let mut k = 1;
+            while !used.insert(old_id.clone()) {
+                k += 1;
+                old_id = format!("{base}-{k}");
+            }
+            renames.push((old_id, &cell.id));
+        }
+        for fills in std::iter::once(&mut self.fills)
+            .chain(self.layers.iter_mut().map(|l| &mut l.fills))
+        {
+            for (old_id, new_id) in &renames {
+                if let Some(color) = fills.remove(old_id) {
+                    fills.entry((*new_id).to_string()).or_insert(color);
+                }
+            }
+        }
     }
 
     /// 指定パスへ JSON をアトミックに保存する（一時ファイルへ書き出してからリネーム置換）。
@@ -628,11 +700,22 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
         let _ = fs::remove_file(&tmp_path);
         return Err(e);
     }
-    if let Err(e) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(e);
+    let mut last_err = None;
+    for attempt in 0..5u32 {
+        match fs::rename(&tmp_path, path) {
+            Ok(()) => return Ok(()),
+            Err(e) if attempt < 4 && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                last_err = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(15 * (attempt as u64 + 1)));
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(e);
+            }
+        }
     }
-    Ok(())
+    let _ = fs::remove_file(&tmp_path);
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("rename failed")))
 }
 
 /// 履歴に積む状態のおおよそのメモリ量（バイト）。履歴のメモリ上限の判定に使う。
@@ -661,6 +744,8 @@ impl ApproxSize for Document {
                 .iter()
                 .map(|l| l.name.len() + l.fills.approx_size())
                 .sum::<usize>()
+            + self.corner_overrides.len() * std::mem::size_of::<CornerOverride>()
+            + self.guides.len() * std::mem::size_of::<GuideShape>()
     }
 }
 

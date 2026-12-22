@@ -116,11 +116,17 @@ impl ExportPreviewCache {
             match rx.try_recv() {
                 Ok(result) => {
                     let pending_key = pending_key.clone();
+                    let pending_bg = pending_key.2;
                     self.pending = None;
-                    if let Ok((side, rgba)) = result {
-                        self.upload(ctx, side, &rgba, effective_bg);
+                    match result {
+                        Ok((side, rgba)) => {
+                            self.upload(ctx, side, &rgba, pending_bg);
+                            self.built_key = Some(pending_key);
+                        }
+                        Err(e) => {
+                            eprintln!("プレビューのバックグラウンド描画に失敗しました: {e}");
+                        }
                     }
-                    self.built_key = Some(pending_key);
                 }
                 Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(50)),
                 Err(TryRecvError::Disconnected) => self.pending = None,
@@ -132,12 +138,20 @@ impl ExportPreviewCache {
             if cells.len() <= SYNC_PREVIEW_MAX_CELLS {
                 let mut transparent_doc = doc.clone();
                 transparent_doc.background = Background::Transparent;
-                if let Ok((side, rgba)) =
-                    render_rgba_premultiplied_with_options(&transparent_doc, cells, tex_size, opts)
-                {
-                    self.upload(ctx, side, &rgba, effective_bg);
+                match render_rgba_premultiplied_with_options(
+                    &transparent_doc,
+                    cells,
+                    tex_size,
+                    opts,
+                ) {
+                    Ok((side, rgba)) => {
+                        self.upload(ctx, side, &rgba, effective_bg);
+                        self.built_key = Some(key);
+                    }
+                    Err(e) => {
+                        eprintln!("プレビューの描画に失敗しました: {e}");
+                    }
                 }
-                self.built_key = Some(key);
             } else if self.changed_at.elapsed() >= PREVIEW_DEBOUNCE {
                 let (tx, rx) = mpsc::channel();
                 let mut transparent_doc = doc.clone();

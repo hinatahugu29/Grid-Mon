@@ -41,13 +41,32 @@ fn autosave_path_for(app_dir: &str, unix_dir: &str) -> Option<PathBuf> {
     }
 }
 
+/// 破損ファイルを `.corrupt.bak` へ退避する（自動保存による無言上書き消失を防ぐ）。
+pub fn backup_corrupt_file(path: &std::path::Path) {
+    let bak = path.with_extension("json.corrupt.bak");
+    if let Err(e) = std::fs::rename(path, &bak) {
+        eprintln!("破損ファイル {} の退避に失敗しました: {e}", path.display());
+    } else {
+        eprintln!(
+            "破損ファイル {} を {} へ退避しました",
+            path.display(),
+            bak.display()
+        );
+    }
+}
+
 /// 自動保存ファイルが存在すれば読み込む（旧名称 GridMark からの移行フォールバック付き）。
 pub fn load_autosave() -> Option<Document> {
     if let Some(path) = autosave_path()
         && path.exists()
-        && let Ok(doc) = Document::load_from_file(&path)
     {
-        return Some(doc);
+        match Document::load_from_file(&path) {
+            Ok(doc) => return Some(doc),
+            Err(e) => {
+                eprintln!("自動保存ファイルの読み込みに失敗しました: {e}");
+                backup_corrupt_file(&path);
+            }
+        }
     }
     if let Some(legacy_path) = autosave_path_for("GridMark", "gridmark")
         && legacy_path.exists()

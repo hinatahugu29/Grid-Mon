@@ -1,5 +1,6 @@
 use gridmark_core::document::{
-    Background, Document, Fills, History, Symmetry, flood_fill, remap_fills, symmetry_points,
+    Background, DOCUMENT_VERSION, Document, Fills, History, Symmetry, flood_fill, remap_fills,
+    symmetry_points,
 };
 use gridmark_core::export_png::{DEFAULT_PNG_SIZE, render_png_bytes};
 use gridmark_core::export_svg::{render_svg, render_svg_merged, union_cell_polygons};
@@ -47,7 +48,7 @@ fn document_json_roundtrip_and_broken_json_safety() {
     let partial = r##"{ "unknown_future_field": 123, "fills": { "s-0-0": "#ffffff" } }"##;
     let parsed = Document::from_json_str(partial).unwrap();
     assert_eq!(parsed.app, "grid-mon");
-    assert_eq!(parsed.version, 1);
+    assert_eq!(parsed.version, DOCUMENT_VERSION);
     assert_eq!(
         parsed.fills.get("s-0-0").map(String::as_str),
         Some("#ffffff")
@@ -437,4 +438,73 @@ fn recipe_or_unrelated_json_is_not_opened_as_empty_document() {
     assert!(Document::from_json_str(r#"{"fills": {}}"#).is_ok());
     let doc = Document::default();
     assert!(Document::from_json_str(&doc.to_json_pretty().unwrap()).is_ok());
+}
+
+/// 版 1（ガイド分割セルの ID が `g-`）の保存ファイルを開いても塗りが消えない。
+#[test]
+fn version1_guide_cell_fills_are_migrated() {
+    use gridmark_core::arrangement::GuideShape;
+
+    for (grid_type, guides_only) in [
+        (GridType::Square, false),
+        (GridType::Square, true),
+        (GridType::Rings, false),
+    ] {
+        let mut doc = Document {
+            guides_only,
+            ..Document::default()
+        };
+        doc.grid.grid_type = grid_type;
+        doc.grid.density = doc.grid.clamped_density();
+        doc.guides.push(GuideShape::Circle {
+            cx: 500.0,
+            cy: 500.0,
+            r: 200.0,
+        });
+        let cells = doc.generate_cells();
+        for c in &cells {
+            doc.fills.insert(c.id.clone(), "#112233".into());
+        }
+        doc.add_layer();
+        for c in cells.iter().step_by(2) {
+            doc.fills.insert(c.id.clone(), "#445566".into());
+        }
+
+        let v2 = doc.to_json_pretty().unwrap();
+        assert!(v2.contains("\"guide-"), "{grid_type:?}");
+        // 版 2 の往復では何も変わらない
+        assert_eq!(Document::from_json_str(&v2).unwrap(), doc);
+
+        // 版 1 相当に書き換えて読むと、全レイヤーの塗りが元どおりになる
+        let v1 = v2
+            .replace("\"version\": 2", "\"version\": 1")
+            .replace("\"guide-", "\"g-");
+        assert_ne!(v1, v2);
+        assert_eq!(
+            Document::from_json_str(&v1).unwrap(),
+            doc,
+            "{grid_type:?} guides_only={guides_only}"
+        );
+    }
+}
+
+/// 版 2 では、残っている「三つの輪」の塗り（`g-`）をガイド分割セルへ移さない。
+#[test]
+fn version2_ring_fills_are_not_moved_to_guide_cells() {
+    use gridmark_core::arrangement::GuideShape;
+
+    let mut doc = Document::default();
+    doc.guides.push(GuideShape::Circle {
+        cx: 500.0,
+        cy: 500.0,
+        r: 200.0,
+    });
+    let guide_id = doc
+        .generate_cells()
+        .into_iter()
+        .find_map(|c| c.id.strip_prefix("guide-").map(str::to_string))
+        .unwrap();
+    doc.fills.insert(format!("g-{guide_id}"), "#112233".into());
+    let restored = Document::from_json_str(&doc.to_json_pretty().unwrap()).unwrap();
+    assert_eq!(restored, doc);
 }

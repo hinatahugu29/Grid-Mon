@@ -45,18 +45,36 @@ impl AppSettings {
     }
 
     pub fn load() -> Self {
-        Self::path()
-            .and_then(|p| fs::read_to_string(p).ok())
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        let Some(path) = Self::path() else {
+            return Self::default();
+        };
+        if !path.exists() {
+            return Self::default();
+        }
+        match fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))
+        {
+            Ok(settings) => settings,
+            Err(e) => {
+                eprintln!("設定ファイル {} の読み込みに失敗しました: {e}", path.display());
+                autosave::backup_corrupt_file(&path);
+                Self::default()
+            }
+        }
     }
 
     pub fn save(&self) {
         let Some(path) = Self::path() else {
             return;
         };
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = gridmark_core::document::write_atomic(&path, json.as_bytes());
+        match serde_json::to_string_pretty(self) {
+            Ok(json) => {
+                if let Err(e) = gridmark_core::document::write_atomic(&path, json.as_bytes()) {
+                    eprintln!("設定ファイル {} の保存に失敗しました: {e}", path.display());
+                }
+            }
+            Err(e) => eprintln!("設定のシリアライズに失敗しました: {e}"),
         }
     }
 

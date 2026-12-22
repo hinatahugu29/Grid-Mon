@@ -5,8 +5,7 @@ use std::path::Path;
 
 use gridmark_core::document::Document;
 use gridmark_core::export_common::{
-    CornerStyle, CornerTarget, ExportOptions, MAX_CORNER, MAX_GAP, MAX_PADDING, SmoothMode,
-    SmoothScope,
+    CornerStyle, CornerTarget, ExportOptions, SmoothMode, SmoothScope,
 };
 use gridmark_core::export_png::{
     export_favicon_set, export_png_to_file_with_options, render_png_bytes_with_options,
@@ -21,15 +20,38 @@ use gridmark_core::trace::{TraceOptions, trace_rgba_to_fills};
 /// AI 向けの説明書（docs/ai-guide.md を埋め込む）。
 pub const GUIDE: &str = include_str!("../../../docs/ai-guide.md");
 
-/// ファイル（`-` なら標準入力）を文字列で読む。
+/// テキスト入力の最大サイズ（32 MiB）。
+pub const MAX_INPUT_BYTES: u64 = 32 * 1024 * 1024;
+/// 画像入力の最大バイト数（64 MiB）。
+pub const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+/// 画像デコード前に許可する最大辺長（圧縮爆弾による OOM を防止）。
+pub const MAX_IMAGE_DIMENSION: u32 = 16_384;
+/// PNG 書き出しの最大一辺サイズ。
+pub const MAX_EXPORT_SIZE: u32 = 8192;
+
+/// ファイル（`-` なら標準入力）を文字列で読む（サイズ上限付き）。
 pub fn read_input(path: &str) -> Result<String, String> {
     if path == "-" {
-        let mut s = String::new();
+        let mut buf = Vec::new();
         std::io::stdin()
-            .read_to_string(&mut s)
+            .take(MAX_INPUT_BYTES + 1)
+            .read_to_end(&mut buf)
             .map_err(|e| format!("標準入力を読めません: {e}"))?;
-        Ok(s)
+        if buf.len() as u64 > MAX_INPUT_BYTES {
+            return Err(format!(
+                "標準入力のサイズが上限（{} MiB）を超えています",
+                MAX_INPUT_BYTES / (1024 * 1024)
+            ));
+        }
+        String::from_utf8(buf).map_err(|e| format!("標準入力が UTF-8 ではありません: {e}"))
     } else {
+        let meta = std::fs::metadata(path).map_err(|e| format!("{path} を読めません: {e}"))?;
+        if meta.len() > MAX_INPUT_BYTES {
+            return Err(format!(
+                "{path} のサイズが上限（{} MiB）を超えています",
+                MAX_INPUT_BYTES / (1024 * 1024)
+            ));
+        }
         std::fs::read_to_string(path).map_err(|e| format!("{path} を読めません: {e}"))
     }
 }
@@ -72,22 +94,21 @@ impl Default for ExportSettings {
 
 impl ExportSettings {
     pub fn resolve(self, base: ExportOptions) -> ExportOptions {
-        ExportOptions {
+        let mut opts = ExportOptions {
             merge_same_color: self.merge_same_color.unwrap_or(base.merge_same_color),
             trim: self.trim.unwrap_or(base.trim),
-            padding: self.padding.unwrap_or(base.padding).clamp(0.0, MAX_PADDING),
-            gap: self.gap.unwrap_or(base.gap).clamp(0.0, MAX_GAP),
-            corner: self.corner.unwrap_or(base.corner).clamp(0.0, MAX_CORNER),
+            padding: self.padding.unwrap_or(base.padding),
+            gap: self.gap.unwrap_or(base.gap),
+            corner: self.corner.unwrap_or(base.corner),
             corner_style: self.corner_style.unwrap_or(base.corner_style),
             corner_target: self.corner_target.unwrap_or(base.corner_target),
             layer_groups: self.layer_groups.unwrap_or(base.layer_groups),
             smooth_mode: self.smooth_mode.unwrap_or(base.smooth_mode),
             smooth_scope: self.smooth_scope.unwrap_or(base.smooth_scope),
-            smooth_strength: self
-                .smooth_strength
-                .unwrap_or(base.smooth_strength)
-                .clamp(0.0, 1.0),
-        }
+            smooth_strength: self.smooth_strength.unwrap_or(base.smooth_strength),
+        };
+        opts.sanitize();
+        opts
     }
 }
 
@@ -169,8 +190,25 @@ impl TraceResult {
     }
 }
 
-/// PNG / JPEG のバイト列を RGBA に読み込む（大きい画像は縮める）。
+/// PNG / JPEG / WebP / BMP のバイト列を RGBA に読み込む（大きい画像は縮める、圧縮爆弾を事前拒否）。
 pub fn decode_image(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(format!(
+            "画像データが大きすぎます（上限 {} MiB）",
+            MAX_IMAGE_BYTES / (1024 * 1024)
+        ));
+    }
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("画像形式を判定できません: {e}"))?;
+    let (w, h) = reader
+        .into_dimensions()
+        .map_err(|e| format!("画像サイズを読めません: {e}"))?;
+    if w == 0 || h == 0 || w > MAX_IMAGE_DIMENSION || h > MAX_IMAGE_DIMENSION {
+        return Err(format!(
+            "画像サイズ {w}x{h} が許容範囲（1〜{MAX_IMAGE_DIMENSION}）外です"
+        ));
+    }
     let img = image::load_from_memory(bytes).map_err(|e| format!("画像を読めません: {e}"))?;
     let img = if img.width().max(img.height()) > MAX_TRACE_SIDE {
         img.resize(
@@ -188,6 +226,14 @@ pub fn decode_image(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
 
 /// 画像ファイルを RGBA に読み込む。
 pub fn load_image(path: &Path) -> Result<(Vec<u8>, u32, u32), String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("{} を読めません: {e}", path.display()))?;
+    if meta.len() > MAX_IMAGE_BYTES as u64 {
+        return Err(format!(
+            "{} のサイズが大きすぎます（上限 {} MiB）",
+            path.display(),
+            MAX_IMAGE_BYTES / (1024 * 1024)
+        ));
+    }
     let bytes = std::fs::read(path).map_err(|e| format!("{} を読めません: {e}", path.display()))?;
     decode_image(&bytes)
 }
@@ -285,18 +331,36 @@ pub fn trace_into(
 pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
     // data:image/png;base64,... の形も受け付ける
     let s = s.split_once("base64,").map_or(s, |(_, rest)| rest);
+    if s.len() > (MAX_IMAGE_BYTES / 3 + 1) * 4 + 1024 {
+        return Err(format!(
+            "Base64 データが大きすぎます（上限 {} MiB）",
+            MAX_IMAGE_BYTES / (1024 * 1024)
+        ));
+    }
     let mut out = Vec::with_capacity(s.len() / 4 * 3);
     let mut buf = 0u32;
     let mut bits = 0u32;
+    let mut ended = false;
     for ch in s.bytes() {
+        if ch.is_ascii_whitespace() {
+            continue;
+        }
+        if ended {
+            if ch == b'=' {
+                continue;
+            }
+            return Err("Base64 パディング後に不正な文字があります".into());
+        }
         let v = match ch {
             b'A'..=b'Z' => ch - b'A',
             b'a'..=b'z' => ch - b'a' + 26,
             b'0'..=b'9' => ch - b'0' + 52,
             b'+' | b'-' => 62,
             b'/' | b'_' => 63,
-            b'=' => break,
-            c if c.is_ascii_whitespace() => continue,
+            b'=' => {
+                ended = true;
+                continue;
+            }
             _ => return Err("Base64 として読めない文字があります".into()),
         };
         buf = (buf << 6) | v as u32;

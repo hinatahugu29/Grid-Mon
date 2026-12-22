@@ -1160,10 +1160,13 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
                     let mut mesh = Mesh::default();
                     if !duplicate {
                         for &idx in state.selection.iter() {
-                            if state.doc.fills.contains_key(&state.cells[idx].id) {
+                            if let (Some(cell), Some(cell_mesh)) =
+                                (state.cells.get(idx), state.meshes.get(idx))
+                                && state.doc.fills.contains_key(&cell.id)
+                            {
                                 append_cell_mesh(
                                     &mut mesh,
-                                    &state.meshes[idx],
+                                    cell_mesh,
                                     Color32::from_black_alpha(140),
                                     to_screen,
                                 );
@@ -1171,12 +1174,14 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
                         }
                     }
                     for &idx in &selection {
-                        if let Some([r, g, b, a]) =
-                            fills.get(&state.cells[idx].id).and_then(|h| parse_hex_color(h))
+                        if let (Some(cell), Some(cell_mesh)) =
+                            (state.cells.get(idx), state.meshes.get(idx))
+                            && let Some([r, g, b, a]) =
+                                fills.get(&cell.id).and_then(|h| parse_hex_color(h))
                         {
                             append_cell_mesh(
                                 &mut mesh,
-                                &state.meshes[idx],
+                                cell_mesh,
                                 Color32::from_rgba_unmultiplied(r, g, b, a),
                                 to_screen,
                             );
@@ -1194,21 +1199,22 @@ pub fn show_canvas(ui: &mut egui::Ui, state: &mut CanvasState<'_>) -> CanvasInte
         if !sel.is_empty() {
             let mut tint = Mesh::default();
             for &idx in sel {
-                append_cell_mesh(
-                    &mut tint,
-                    &state.meshes[idx],
-                    SELECTION_ACCENT.gamma_multiply(0.18),
-                    to_screen,
-                );
+                if let Some(cell_mesh) = state.meshes.get(idx) {
+                    append_cell_mesh(
+                        &mut tint,
+                        cell_mesh,
+                        SELECTION_ACCENT.gamma_multiply(0.18),
+                        to_screen,
+                    );
+                }
             }
             canvas_painter.add(Shape::mesh(tint));
             let stroke = Stroke::new(1.5, SELECTION_ACCENT);
             for &idx in sel {
-                let pts: Vec<Pos2> = state.meshes[idx]
-                    .vertices
-                    .iter()
-                    .map(|&v| to_screen(v))
-                    .collect();
+                let Some(cell_mesh) = state.meshes.get(idx) else {
+                    continue;
+                };
+                let pts: Vec<Pos2> = cell_mesh.vertices.iter().map(|&v| to_screen(v)).collect();
                 if pts.len() >= 3 {
                     canvas_painter.add(Shape::closed_line(pts, stroke));
                 }

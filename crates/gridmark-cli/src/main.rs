@@ -19,8 +19,8 @@ use gridmark_core::document::Document;
 use gridmark_core::script::{Recipe, apply_recipe};
 
 use common::{
-    ExportSettings, TraceRequest, export_favicon, export_png, export_svg, load_image,
-    parse_palette, read_input, report_text, summary, trace_into,
+    ExportSettings, MAX_EXPORT_SIZE, TraceRequest, export_favicon, export_png, export_svg,
+    load_image, parse_palette, read_input, report_text, summary, trace_into,
 };
 
 const USAGE: &str = "\
@@ -37,8 +37,8 @@ Grid-Mon CLI — レシピ（操作スクリプト）から図を作る・確認
       画像（画像生成 AI の絵など）をグリッドへトレースする。--base がなければ新しい文書から始める
   grid-mon-cli guide
       AI 向けの説明書（レシピの書き方）を表示する
-  grid-mon-cli mcp
-      MCP サーバーとして起動する（標準入出力）。登録方法は docs/mcp-setup.md
+  grid-mon-cli mcp [--workspace-root <dir>]
+      MCP サーバーとして起動する（標準入出力）。--workspace-root（または環境変数 GRID_MON_WORKSPACE_ROOT）で読み書きをそのディレクトリ配下に制限できる。登録方法は docs/mcp-setup.md
   grid-mon-cli --version
       版を表示する
 
@@ -46,23 +46,23 @@ apply のオプション:
   --base <doc.json>   既存の保存ファイルに追加で描く
   -o, --out <path>    結果を保存ファイル（Grid-Mon で開ける JSON）として書き出す
   --svg <path>        SVG を書き出す
-  --png <path>        PNG を書き出す（--size で一辺のピクセル数、既定 1024）
+  --png <path>        PNG を書き出す（--size で一辺のピクセル数、16〜8192、既定 1024）
   --favicon-dir <dir> favicon.ico と各サイズ PNG 一式を指定ディレクトリへ書き出す
-  --trim              書き出しを塗った範囲に合わせて切り抜く
+  --trim / --no-trim  書き出しを塗った範囲に合わせて切り抜く／切り抜かない
   --padding <0..0.5>  トリム時の余白割合（既定は文書設定または 0.1）
   --corner <0..4.0>   角丸・フィレット半径（セル一辺に対する倍率）
   --corner-style <s>  角の形状（round / chamfer）
   --corner-target <t> 角の対象（both / outer / inner）
   --gap <0..0.4>      セル間の隙間割合
-  --no-merge          同色セル結合を無効にしてセル単位で書き出す
+  --merge / --no-merge 同色セル結合を有効／無効にする
   --layer-groups      SVG を表示中レイヤーごとに <g> でグループ分けして書き出す
   --smooth <m>        外殻スムージング方式（off / diagonal / curve）
   --smooth-scope <s>  スムージング範囲（outer=外殻のみ / all=全体）
   --smooth-strength N スムージング強さ（0.0〜1.0、既定 0.5）
-  --text-size N       結果の文字の図の大きさ（0 で表示しない）
+  --text-size N       結果の文字の図の大きさ（0 で表示しない、最大 96）
   --strict            警告があれば終了コード 2 で終わる
 
-trace のオプション（-o / --svg / --png / --size / --trim / --base / --text-size / --strict も使える）:
+trace のオプション（-o / --svg / --png / --favicon-dir / --size / --trim / --base / --text-size / --strict も使える）:
   --type <種類>       グリッドの種類（square / hex / polar など。既定は文書のまま＝新規なら square）
   --density N         密度（上限は種類ごと。四角・六角形は 256 まで）
   --colors N          減色後の色数（既定 6、0 で減色しない）
@@ -84,6 +84,13 @@ struct Args {
     trace: TraceRequest,
 }
 
+fn parse_finite_f64(raw: &str, err_msg: &str) -> Result<f64, String> {
+    raw.parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| err_msg.to_string())
+}
+
 fn parse_args(raw: &[String]) -> Result<Args, String> {
     let mut a = Args {
         positional: Vec::new(),
@@ -98,7 +105,16 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
         trace: TraceRequest::default(),
     };
     let mut it = raw.iter();
+    let mut after_double_dash = false;
     while let Some(arg) = it.next() {
+        if after_double_dash {
+            a.positional.push(arg.clone());
+            continue;
+        }
+        if arg == "--" {
+            after_double_dash = true;
+            continue;
+        }
         let mut value = |name: &str| {
             it.next()
                 .cloned()
@@ -111,39 +127,36 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
             "--png" => a.png = Some(value("--png")?.into()),
             "--favicon-dir" => a.favicon_dir = Some(value("--favicon-dir")?.into()),
             "--size" => {
-                a.export.size = value("--size")?
+                let s: u32 = value("--size")?
                     .parse()
                     .map_err(|_| "--size は整数で指定してください".to_string())?;
+                a.export.size = s.clamp(16, MAX_EXPORT_SIZE);
             }
             "--text-size" => {
-                a.text_size = Some(
-                    value("--text-size")?
-                        .parse()
-                        .map_err(|_| "--text-size は整数で指定してください".to_string())?,
-                );
+                let n: usize = value("--text-size")?
+                    .parse()
+                    .map_err(|_| "--text-size は整数で指定してください".to_string())?;
+                a.text_size = Some(n.min(96));
             }
             "--trim" => a.export.trim = Some(true),
             "--no-trim" => a.export.trim = Some(false),
             "--padding" => {
-                a.export.padding = Some(
-                    value("--padding")?
-                        .parse()
-                        .map_err(|_| "--padding は数値（0〜0.5）で指定してください".to_string())?,
-                );
+                a.export.padding = Some(parse_finite_f64(
+                    &value("--padding")?,
+                    "--padding は有限な数値（0〜0.5）で指定してください",
+                )?);
             }
             "--gap" => {
-                a.export.gap = Some(
-                    value("--gap")?
-                        .parse()
-                        .map_err(|_| "--gap は数値（0〜0.4）で指定してください".to_string())?,
-                );
+                a.export.gap = Some(parse_finite_f64(
+                    &value("--gap")?,
+                    "--gap は有限な数値（0〜0.4）で指定してください",
+                )?);
             }
             "--corner" => {
-                a.export.corner = Some(
-                    value("--corner")?
-                        .parse()
-                        .map_err(|_| "--corner は数値（0〜4.0）で指定してください".to_string())?,
-                );
+                a.export.corner = Some(parse_finite_f64(
+                    &value("--corner")?,
+                    "--corner は有限な数値（0〜4.0）で指定してください",
+                )?);
             }
             "--corner-style" => {
                 let v = value("--corner-style")?;
@@ -179,11 +192,10 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
                 );
             }
             "--smooth-strength" => {
-                a.export.smooth_strength = Some(
-                    value("--smooth-strength")?
-                        .parse()
-                        .map_err(|_| "--smooth-strength は数値（0〜1）で指定してください".to_string())?,
-                );
+                a.export.smooth_strength = Some(parse_finite_f64(
+                    &value("--smooth-strength")?,
+                    "--smooth-strength は有限な数値（0〜1）で指定してください",
+                )?);
             }
             "--type" => {
                 let v = value("--type")?;
@@ -210,7 +222,7 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
             "--keep-white" => a.trace.ignore_white = false,
             "--new-layer" => a.trace.new_layer = true,
             "--strict" => a.strict = true,
-            s if s.starts_with("--") => return Err(format!("不明なオプション: {s}")),
+            s if s.starts_with('-') && s != "-" => return Err(format!("不明なオプション: {s}")),
             _ => a.positional.push(arg.clone()),
         }
     }
@@ -238,6 +250,54 @@ fn write_outputs(doc: &Document, a: &Args) -> Result<Vec<String>, String> {
     Ok(written)
 }
 
+fn finalize_doc_command(
+    doc: &Document,
+    a: &Args,
+    report_body: &str,
+    has_warnings: bool,
+) -> Result<ExitCode, String> {
+    // 出力先が途中で閉じられても成果物は残るよう、先にファイルを書き出す
+    let written = write_outputs(doc, a)?;
+    print!("{report_body}");
+    let text_size = a.text_size.unwrap_or(0);
+    if a.text_size != Some(0) {
+        println!();
+        print!("{}", summary(doc, text_size));
+    }
+    if written.is_empty() {
+        eprintln!(
+            "注意: -o / --svg / --png / --favicon-dir のいずれも指定されていないため、結果は保存されていません"
+        );
+    }
+    for w in written {
+        println!("{w}");
+    }
+    Ok(if a.strict && has_warnings {
+        ExitCode::from(2)
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+fn parse_mcp_root(rest: &[String]) -> Result<Option<PathBuf>, String> {
+    let mut root: Option<PathBuf> = std::env::var_os("GRID_MON_WORKSPACE_ROOT")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let mut it = rest.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--workspace-root" => {
+                let p = it
+                    .next()
+                    .ok_or_else(|| "--workspace-root の後にディレクトリを指定してください".to_string())?;
+                root = Some(PathBuf::from(p));
+            }
+            other => return Err(format!("mcp の不明なオプション: {other}")),
+        }
+    }
+    Ok(root)
+}
+
 fn run(raw: Vec<String>) -> Result<ExitCode, String> {
     let Some((cmd, rest)) = raw.split_first() else {
         print!("{USAGE}");
@@ -245,7 +305,8 @@ fn run(raw: Vec<String>) -> Result<ExitCode, String> {
     };
     match cmd.as_str() {
         "mcp" => {
-            mcp::serve();
+            let root = parse_mcp_root(rest)?;
+            mcp::serve(root)?;
             Ok(ExitCode::SUCCESS)
         }
         "guide" => {
@@ -271,32 +332,12 @@ fn run(raw: Vec<String>) -> Result<ExitCode, String> {
                 None => Document::default(),
             };
             let report = apply_recipe(&mut doc, &recipe);
-            // 出力先が途中で閉じられても成果物は残るよう、先にファイルを書き出す
-            let written = write_outputs(&doc, &a)?;
-            print!("{}", report_text(&report));
-            let text_size = a.text_size.unwrap_or(0);
-            if a.text_size != Some(0) {
-                println!();
-                print!("{}", summary(&doc, text_size));
-            }
-            if written.is_empty() {
-                eprintln!(
-                    "注意: -o / --svg / --png のいずれも指定されていないため、結果は保存されていません"
-                );
-            }
-            for w in written {
-                println!("{w}");
-            }
-            Ok(if a.strict && !report.warnings.is_empty() {
-                ExitCode::from(2)
-            } else {
-                ExitCode::SUCCESS
-            })
+            finalize_doc_command(&doc, &a, &report_text(&report), !report.warnings.is_empty())
         }
         "trace" => {
             let a = parse_args(rest)?;
             let [image_path] = a.positional.as_slice() else {
-                return Err("trace には画像ファイル（PNG / JPEG）を 1 つ指定してください".into());
+                return Err("trace には画像ファイル（PNG / JPEG / WebP / BMP）を 1 つ指定してください".into());
             };
             let (rgba, w, h) = load_image(image_path.as_ref())?;
             let mut doc = match &a.base {
@@ -304,25 +345,7 @@ fn run(raw: Vec<String>) -> Result<ExitCode, String> {
                 None => Document::default(),
             };
             let result = trace_into(&mut doc, &rgba, w, h, &a.trace)?;
-            let written = write_outputs(&doc, &a)?;
-            print!("{}", result.text());
-            if a.text_size != Some(0) {
-                println!();
-                print!("{}", summary(&doc, a.text_size.unwrap_or(0)));
-            }
-            if written.is_empty() {
-                eprintln!(
-                    "注意: -o / --svg / --png のいずれも指定されていないため、結果は保存されていません"
-                );
-            }
-            for w in written {
-                println!("{w}");
-            }
-            Ok(if a.strict && !result.warnings.is_empty() {
-                ExitCode::from(2)
-            } else {
-                ExitCode::SUCCESS
-            })
+            finalize_doc_command(&doc, &a, &result.text(), !result.warnings.is_empty())
         }
         "render" => {
             let a = parse_args(rest)?;

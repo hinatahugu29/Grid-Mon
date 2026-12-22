@@ -57,6 +57,8 @@ pub struct FillRenderCache {
     placed: Vec<Placed>,
     /// 編集中のレイヤーの、現在のグリッドで塗られたセル数。
     pub filled_in_active: usize,
+    /// 各レイヤーの、現在のグリッドで塗られたセル数（毎フレーム全セル走査を避けるためのキャッシュ）。
+    pub layer_filled_counts: Vec<usize>,
     /// 編集中のレイヤーの使用色（多い順）。
     pub used_colors: Vec<(String, usize)>,
 }
@@ -119,15 +121,23 @@ impl FillRenderCache {
 
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         let mut filled = 0;
+        let layer_count = doc.layer_count();
+        let mut layer_filled = vec![0usize; layer_count];
         for cell in cells {
             if let Some(color) = doc.fills.get(&cell.id) {
                 filled += 1;
                 *counts.entry(color.to_lowercase()).or_insert(0) += 1;
             }
+            for (li, count) in layer_filled.iter_mut().enumerate() {
+                if doc.layer_fills(li).contains_key(&cell.id) {
+                    *count += 1;
+                }
+            }
         }
         let mut list: Vec<(String, usize)> = counts.into_iter().collect();
         list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         self.filled_in_active = filled;
+        self.layer_filled_counts = layer_filled;
         self.used_colors = list;
     }
 

@@ -1,12 +1,12 @@
 //! 案の比較用スナップショット（簡易ブックマーク）ウィンドウ。
 
-use eframe::egui::{self, Color32};
-use gridmark_core::document::{Background, Document};
+use eframe::egui;
+use gridmark_core::document::Document;
 use gridmark_core::geometry::{CellRenderMesh, build_cell_meshes};
-use gridmark_core::grids::{Cell, generate_cells};
+use gridmark_core::grids::Cell;
 
 use crate::i18n;
-use crate::panel::draw_mini_preview;
+use crate::panel::{background_color, draw_mini_preview};
 
 /// 保存可能なスナップショットの最大件数。
 pub const MAX_SNAPSHOTS: usize = 12;
@@ -22,7 +22,7 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub fn new(name: String, doc: Document) -> Self {
-        let cells = generate_cells(&doc.grid);
+        let cells = doc.generate_cells();
         let meshes = build_cell_meshes(&cells);
         Self {
             name,
@@ -38,14 +38,6 @@ pub enum SnapshotAction {
     SaveCurrent,
     Restore(usize),
     Delete(usize),
-}
-
-fn bg_color(bg: Background) -> Color32 {
-    match bg {
-        Background::Transparent => Color32::from_rgb(38, 42, 50),
-        Background::White => Color32::WHITE,
-        Background::Black => Color32::BLACK,
-    }
 }
 
 /// スナップショット比較ウィンドウを描画し、発生したアクションを返す。
@@ -98,7 +90,7 @@ pub fn show_snapshots_window(
                                     &snap.doc,
                                     &snap.cells,
                                     &snap.meshes,
-                                    bg_color(snap.doc.background),
+                                    background_color(snap.doc.background),
                                     None,
                                 );
                                 ui.add(

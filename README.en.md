@@ -220,6 +220,7 @@ grid-mon-cli apply recipe.json -o out.json --strict
 `render_preview` (returns a preview image) / `describe` / `undo` / `redo` / `save_document` / `export` (SVG / PNG / favicon set, with outline smoothing, rounded corners, chamfers, gaps and layer groups).
 How to register it in Claude Code, Claude Desktop, Cursor, VS Code, Codex CLI and Gemini CLI, how to check the connection,
 and troubleshooting are in **[docs/mcp-setup.md](docs/mcp-setup.md)** (Japanese).
+Start it with `grid-mon-cli mcp --workspace-root <dir>` to restrict file access to that directory.
 
 The intended workflow: the AI draws, checks the image and fixes it until the design is right, then a person finishes the saved document in the app.
 

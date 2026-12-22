@@ -47,7 +47,13 @@ pub fn underlay_canvas_rect(
     offset_y: f64,
 ) -> (f64, f64, f64, f64) {
     let aspect = width as f64 / height.max(1) as f64;
-    let scale = scale.clamp(0.1, 4.0);
+    let scale = if scale.is_finite() {
+        scale.clamp(0.1, 4.0)
+    } else {
+        1.0
+    };
+    let offset_x = if offset_x.is_finite() { offset_x } else { 0.0 };
+    let offset_y = if offset_y.is_finite() { offset_y } else { 0.0 };
     let (base_w, base_h) = if aspect >= 1.0 {
         (CANVAS_SIZE, CANVAS_SIZE / aspect)
     } else {
@@ -76,7 +82,10 @@ pub fn trace_rgba_to_fills(
     for c in cells {
         out.remove(&c.id);
     }
-    if width == 0 || height == 0 || rgba.len() < (width as usize * height as usize * 4) {
+    let expected_bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4));
+    if width == 0 || height == 0 || expected_bytes.is_none_or(|n| rgba.len() < n) {
         return out;
     }
 
@@ -246,8 +255,10 @@ fn oklab_dist_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 fn nearest_color_oklab(lab: [f32; 3], palette: &[([u8; 3], [f32; 3])]) -> [u8; 3] {
-    let mut best = palette[0].0;
-    let mut best_d = oklab_dist_sq(lab, palette[0].1);
+    let Some(&(mut best, first_lab)) = palette.first() else {
+        return [0, 0, 0];
+    };
+    let mut best_d = oklab_dist_sq(lab, first_lab);
     for &(rgb, p_lab) in &palette[1..] {
         let d = oklab_dist_sq(lab, p_lab);
         if d < best_d {
@@ -260,6 +271,9 @@ fn nearest_color_oklab(lab: [f32; 3], palette: &[([u8; 3], [f32; 3])]) -> [u8; 3
 
 /// Oklab 知覚色空間での決定論的な最遠点初期化 + K-means 減色。
 fn quantize_kmeans_oklab(colors: &[[u8; 3]], k: usize) -> Vec<[u8; 3]> {
+    if colors.is_empty() {
+        return Vec::new();
+    }
     let labs: Vec<[f32; 3]> = colors.iter().map(|&c| srgb_to_oklab(c)).collect();
     let k = k.clamp(1, labs.len());
 

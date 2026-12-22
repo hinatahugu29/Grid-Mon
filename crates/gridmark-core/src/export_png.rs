@@ -1,15 +1,15 @@
 //! tiny-skia による直接ラスタライズ PNG 書き出しと、favicon 用 ICO / 複数サイズ PNG の生成。
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
+use tiny_skia::{Color, FillRule, Paint, Path as SkiaPath, PathBuilder, Pixmap, Transform};
 
-use crate::document::{Background, Document};
+use crate::document::{Background, Document, write_atomic};
 use crate::export_common::{
-    ExportOptions, MAX_CORNER, PathCmd, build_vertex_color_counts, cell_shape, contour_path_styled,
-    export_view_box, merged_shapes_for_export, typical_cell_size,
+    ExportOptions, MAX_CORNER, PathCmd, ViewBox, build_merged_color_shapes, cell_shape,
+    contour_path_styled, export_view_box, typical_cell_size,
 };
 use crate::geometry::parse_hex_color;
 use crate::grids::Cell;
@@ -43,118 +43,130 @@ pub fn render_rgba_premultiplied_with_options(
     Ok((pixmap.width(), pixmap.data().to_vec()))
 }
 
+/// 複数サイズ（favicon 一式など）の書き出しで結合・スムージング・パス構築を再利用するための中間表現。
+struct PreparedScene {
+    vb: ViewBox,
+    bg: Option<Color>,
+    items: Vec<([u8; 4], SkiaPath, FillRule)>,
+}
+
+impl PreparedScene {
+    fn build(doc: &Document, cells: &[Cell], options: &ExportOptions) -> Self {
+        let vb = export_view_box(doc, cells, options);
+        let cell_size = typical_cell_size(cells);
+        let radius = if options.corner.is_finite() && options.corner > 0.0 {
+            options.corner.clamp(0.0, MAX_CORNER) * cell_size
+        } else {
+            0.0
+        };
+        let bg = match doc.background {
+            Background::Transparent => None,
+            Background::White => Some(Color::WHITE),
+            Background::Black => Some(Color::BLACK),
+        };
+
+        let fills = doc.visible_fills();
+        let mut items = Vec::new();
+        if options.merge_same_color {
+            let color_shapes = build_merged_color_shapes(fills.as_ref(), cells, options, cell_size);
+            for (hex, shapes) in color_shapes {
+                let Some(rgba) = parse_hex_color(&hex) else {
+                    continue;
+                };
+                let mut pb = PathBuilder::new();
+                for shape in &shapes {
+                    for contour in shape {
+                        for cmd in contour_path_styled(
+                            contour,
+                            radius,
+                            options.corner_style,
+                            options.corner_target,
+                            cell_size,
+                            &doc.corner_overrides,
+                        ) {
+                            push_path_cmd(&mut pb, cmd);
+                        }
+                    }
+                }
+                if let Some(path) = pb.finish() {
+                    items.push((rgba, path, FillRule::EvenOdd));
+                }
+            }
+        } else {
+            for cell in cells {
+                let Some(hex) = fills.get(&cell.id) else {
+                    continue;
+                };
+                let Some(rgba) = parse_hex_color(hex) else {
+                    continue;
+                };
+                if cell.points.len() < 3 {
+                    continue;
+                }
+                let pts = cell_shape(&cell.points, options.gap);
+                let mut pb = PathBuilder::new();
+                for cmd in contour_path_styled(
+                    &pts,
+                    radius,
+                    options.corner_style,
+                    options.corner_target,
+                    cell_size,
+                    &doc.corner_overrides,
+                ) {
+                    push_path_cmd(&mut pb, cmd);
+                }
+                if let Some(path) = pb.finish() {
+                    items.push((rgba, path, FillRule::Winding));
+                }
+            }
+        }
+
+        Self { vb, bg, items }
+    }
+
+    fn render_pixmap(&self, size: u32) -> Result<Pixmap, String> {
+        let size = size.max(16);
+        let mut pixmap =
+            Pixmap::new(size, size).ok_or_else(|| "PNG バッファの確保に失敗しました".to_string())?;
+        let side = if self.vb.side.is_finite() && self.vb.side > 1e-6 {
+            self.vb.side
+        } else {
+            crate::CANVAS_SIZE
+        };
+        let scale = (size as f64 / side) as f32;
+        let transform = Transform::from_row(
+            scale,
+            0.0,
+            0.0,
+            scale,
+            -(self.vb.x as f32) * scale,
+            -(self.vb.y as f32) * scale,
+        );
+
+        pixmap.fill(self.bg.unwrap_or(Color::TRANSPARENT));
+        for ([r, g, b, a], path, rule) in &self.items {
+            let mut paint = Paint::default();
+            paint.set_color_rgba8(*r, *g, *b, *a);
+            paint.anti_alias = true;
+            pixmap.fill_path(path, &paint, *rule, transform, None);
+        }
+        Ok(pixmap)
+    }
+
+    fn render_png_bytes(&self, size: u32) -> Result<Vec<u8>, String> {
+        self.render_pixmap(size)?
+            .encode_png()
+            .map_err(|e| format!("PNG のエンコードに失敗しました: {e}"))
+    }
+}
+
 fn render_pixmap_with_options(
     doc: &Document,
     cells: &[Cell],
     size: u32,
     options: &ExportOptions,
 ) -> Result<Pixmap, String> {
-    let size = size.max(16);
-    let mut pixmap =
-        Pixmap::new(size, size).ok_or_else(|| "PNG バッファの確保に失敗しました".to_string())?;
-
-    let vb = export_view_box(doc, cells, options);
-    let cell_size = typical_cell_size(cells);
-    let radius = options.corner.clamp(0.0, MAX_CORNER) * cell_size;
-    let scale = (size as f64 / vb.side) as f32;
-    let transform = Transform::from_row(
-        scale,
-        0.0,
-        0.0,
-        scale,
-        -(vb.x as f32) * scale,
-        -(vb.y as f32) * scale,
-    );
-
-    let bg = match doc.background {
-        Background::Transparent => None,
-        Background::White => Some(Color::WHITE),
-        Background::Black => Some(Color::BLACK),
-    };
-    if let Some(bg) = bg {
-        pixmap.fill(bg);
-    } else {
-        pixmap.fill(Color::TRANSPARENT);
-    }
-
-    let fills = doc.visible_fills();
-    if options.merge_same_color {
-        let counts = build_vertex_color_counts(fills.as_ref(), cells);
-        let mut grouped: BTreeMap<&str, Vec<&Cell>> = BTreeMap::new();
-        for cell in cells {
-            if let Some(hex) = fills.get(&cell.id) {
-                grouped.entry(hex.as_str()).or_default().push(cell);
-            }
-        }
-        for (hex, group_cells) in grouped {
-            let Some([r, g, b, a]) = parse_hex_color(hex) else {
-                continue;
-            };
-            let shapes = merged_shapes_for_export(&group_cells, options, cell_size, &counts);
-            if shapes.is_empty() {
-                continue;
-            }
-            let mut pb = PathBuilder::new();
-            for shape in &shapes {
-                for contour in shape {
-                    for cmd in contour_path_styled(
-                        contour,
-                        radius,
-                        options.corner_style,
-                        options.corner_target,
-                        cell_size,
-                        &doc.corner_overrides,
-                    ) {
-                        push_path_cmd(&mut pb, cmd);
-                    }
-                }
-            }
-            let Some(path) = pb.finish() else {
-                continue;
-            };
-            let mut paint = Paint::default();
-            paint.set_color_rgba8(r, g, b, a);
-            paint.anti_alias = true;
-            pixmap.fill_path(&path, &paint, FillRule::EvenOdd, transform, None);
-        }
-    } else {
-        for cell in cells {
-            let Some(hex) = fills.get(&cell.id) else {
-                continue;
-            };
-            let Some([r, g, b, a]) = parse_hex_color(hex) else {
-                continue;
-            };
-            if cell.points.len() < 3 {
-                continue;
-            }
-            let pts = cell_shape(&cell.points, options.gap);
-
-            let mut pb = PathBuilder::new();
-            for cmd in contour_path_styled(
-                &pts,
-                radius,
-                options.corner_style,
-                options.corner_target,
-                cell_size,
-                &doc.corner_overrides,
-            ) {
-                push_path_cmd(&mut pb, cmd);
-            }
-
-            let Some(path) = pb.finish() else {
-                continue;
-            };
-
-            let mut paint = Paint::default();
-            paint.set_color_rgba8(r, g, b, a);
-            paint.anti_alias = true;
-
-            pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
-        }
-    }
-
-    Ok(pixmap)
+    PreparedScene::build(doc, cells, options).render_pixmap(size)
 }
 
 fn push_path_cmd(pb: &mut PathBuilder, cmd: PathCmd) {
@@ -209,13 +221,8 @@ pub fn render_png_bytes(doc: &Document, size: u32) -> Result<Vec<u8>, String> {
 }
 
 fn write_bytes(path: &Path, bytes: &[u8], what: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("ディレクトリの作成に失敗しました: {e}"))?;
-    }
-    fs::write(path, bytes).map_err(|e| format!("{what} ファイルの書き込みに失敗しました: {e}"))
+    write_atomic(path, bytes)
+        .map_err(|e| format!("{what} ファイルの書き込みに失敗しました: {e}"))
 }
 
 /// PNG を指定パスへ書き出す（オプション指定あり）。
@@ -282,17 +289,25 @@ pub fn export_favicon_set(
     dir: &Path,
 ) -> Result<Vec<String>, String> {
     fs::create_dir_all(dir).map_err(|e| format!("フォルダの作成に失敗しました: {e}"))?;
+    let scene = PreparedScene::build(doc, cells, options);
+    let mut rendered: HashMap<u32, Vec<u8>> = HashMap::new();
     let mut written = Vec::new();
 
     let mut ico_images = Vec::with_capacity(ICO_SIZES.len());
     for size in ICO_SIZES {
-        ico_images.push((size, render_png_bytes_with_options(doc, cells, size, options)?));
+        let bytes = scene.render_png_bytes(size)?;
+        rendered.insert(size, bytes.clone());
+        ico_images.push((size, bytes));
     }
     write_bytes(&dir.join("favicon.ico"), &encode_ico(&ico_images), "ICO")?;
     written.push("favicon.ico".to_string());
 
     for (size, name) in FAVICON_PNGS {
-        let bytes = render_png_bytes_with_options(doc, cells, size, options)?;
+        let bytes = if let Some(cached) = rendered.get(&size) {
+            cached.clone()
+        } else {
+            scene.render_png_bytes(size)?
+        };
         write_bytes(&dir.join(name), &bytes, "PNG")?;
         written.push(name.to_string());
     }

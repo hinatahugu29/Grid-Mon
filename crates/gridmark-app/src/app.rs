@@ -100,6 +100,22 @@ impl GridCache {
     }
 }
 
+/// スライダーのドラッグのような連続変更を、1 回の Undo にまとめるための状態。
+#[derive(Debug, Default)]
+struct EditSession {
+    active: bool,
+}
+
+impl EditSession {
+    /// 1 フレーム分の結果を受け取り、変更前の状態を履歴に積むべきなら true を返す。
+    /// ボタンを押している間（離したフレームを含む）の変更は、最初の 1 回だけ積む。
+    fn frame(&mut self, changed: bool, pointer_down: bool) -> bool {
+        let push = changed && !self.active;
+        self.active = pointer_down && (self.active || changed);
+        push
+    }
+}
+
 pub struct GridMarkApp {
     doc: Document,
     cache: GridCache,
@@ -111,6 +127,8 @@ pub struct GridMarkApp {
     history: History<Document>,
     /// 密度変更の連続操作中に、劣化なく写し直すための基準スナップショット。
     density_session: Option<Document>,
+    /// 書き出し設定（角丸・隙間など）のスライダー操作を 1 回の Undo にまとめる。
+    export_session: EditSession,
     carry_over_on_grid_switch: bool,
     view: CanvasView,
     active_color_rgb: [u8; 3],
@@ -171,6 +189,7 @@ pub struct GridMarkApp {
     pending_action: Option<PendingAction>,
     allow_close: bool,
     show_shortcuts_help: bool,
+    last_title: String,
 }
 
 impl GridMarkApp {
@@ -200,6 +219,7 @@ impl GridMarkApp {
             fill_cache: FillRenderCache::default(),
             history: History::default(),
             density_session: None,
+            export_session: EditSession::default(),
             carry_over_on_grid_switch: false,
             view: CanvasView::default(),
             active_color_rgb: [0x2d, 0xd4, 0xbf], // #2dd4bf
@@ -249,6 +269,7 @@ impl GridMarkApp {
             pending_action: None,
             allow_close: false,
             show_shortcuts_help: false,
+            last_title: String::new(),
         };
 
         if let Some(path) = initial_path
@@ -326,10 +347,27 @@ impl GridMarkApp {
         self.autosave_pending = false;
     }
 
+    /// 文書切替・Undo/Redo・ガイド変更時に選択範囲やドラッグ中の一時状態を一括リセットする。
+    fn reset_transient_state(&mut self) {
+        self.density_session = None;
+        self.export_session = EditSession::default();
+        self.density_drag = None;
+        self.stroke_snapshot = None;
+        self.stroke_changed = false;
+        self.last_paint_pos = None;
+        self.shape_start = None;
+        self.selection.clear();
+        self.select_drag = None;
+        self.fillet_drag = None;
+        self.fillet_doc_snapshot = None;
+        self.guide_drag = None;
+    }
+
     fn restore_snapshot(&mut self, snapshot: Document) {
         self.doc = snapshot;
         self.cache.ensure_up_to_date(&self.doc);
-        self.density_session = None;
+        self.reset_transient_state();
+        self.selection_grid = self.doc.grid.clone();
         self.mark_dirty();
     }
 
@@ -608,9 +646,12 @@ impl GridMarkApp {
                 self.doc_rev = self.doc_rev.wrapping_add(1);
                 self.cache.ensure_up_to_date(&self.doc);
                 self.history.clear();
-                self.density_session = None;
+                self.reset_transient_state();
+                self.selection_grid = self.doc.grid.clone();
                 self.view.reset();
                 self.current_path = None;
+                self.external_change = None;
+                self.last_file_mtime = None;
                 self.dirty = false;
                 self.flush_autosave_now();
                 self.status_message = Some("新規ドキュメントを作成しました".to_string());
@@ -620,9 +661,12 @@ impl GridMarkApp {
                 self.doc_rev = self.doc_rev.wrapping_add(1);
                 self.cache.ensure_up_to_date(&self.doc);
                 self.history.clear();
-                self.density_session = None;
+                self.reset_transient_state();
+                self.selection_grid = self.doc.grid.clone();
                 self.view.reset();
                 self.current_path = None;
+                self.external_change = None;
+                self.last_file_mtime = None;
                 self.dirty = false;
                 self.flush_autosave_now();
                 self.status_message = Some("サンプルマークを読み込みました".to_string());
@@ -653,7 +697,8 @@ impl GridMarkApp {
                 self.doc_rev = self.doc_rev.wrapping_add(1);
                 self.cache.ensure_up_to_date(&self.doc);
                 self.history.clear();
-                self.density_session = None;
+                self.reset_transient_state();
+                self.selection_grid = self.doc.grid.clone();
                 self.view.reset();
                 self.current_path = Some(path.clone());
                 self.external_change = None;
@@ -888,8 +933,13 @@ impl GridMarkApp {
         if self.last_file_mtime == Some(mtime) {
             return;
         }
-        // 描いている最中は読み込まない（次の確認で改めて検出する）
-        if self.stroke_snapshot.is_some() || self.shape_start.is_some() || self.select_drag.is_some()
+        // 描いている最中・ドラッグ操作中は読み込まない（次の確認で改めて検出する）
+        if self.stroke_snapshot.is_some()
+            || self.shape_start.is_some()
+            || self.select_drag.is_some()
+            || self.fillet_drag.is_some()
+            || self.guide_drag.is_some()
+            || self.density_drag.is_some()
         {
             return;
         }
@@ -1087,7 +1137,12 @@ impl GridMarkApp {
         self.settings.save();
         self.palette_preset_idx = PALETTE_PRESETS.len() + ci;
         self.custom_palette_name.clear();
-        let saved_name = self.settings.custom_palettes[ci].name.clone();
+        let saved_name = self
+            .settings
+            .custom_palettes
+            .get(ci)
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
         self.status_message = Some(format!("カスタムパレットを保存しました: {saved_name}"));
     }
 
@@ -1684,7 +1739,10 @@ impl eframe::App for GridMarkApp {
             (None, true) => format!("{} - 無題 *", i18n::APP_TITLE),
             (None, false) => i18n::APP_TITLE.to_string(),
         };
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        if title != self.last_title {
+            self.last_title = title.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
 
         // 上部メニューバー
         egui::Panel::top("top_menu_bar").show(ui, |ui| {
@@ -1865,8 +1923,7 @@ impl eframe::App for GridMarkApp {
                 let mut panel_state = PanelState {
                     doc: &mut self.doc,
                     density_drag: &mut self.density_drag,
-                    fill_cache: &mut self.fill_cache,
-                    cells: &self.cache.cells,
+                    layer_filled_counts: &self.fill_cache.layer_filled_counts,
                     active_color_rgb: &mut self.active_color_rgb,
                     palette_preset_idx: &mut self.palette_preset_idx,
                     custom_palettes: &self.settings.custom_palettes,
@@ -1921,7 +1978,14 @@ impl eframe::App for GridMarkApp {
         } else if !panel_actions.density_dragging {
             self.density_session = None;
         }
-        if self.doc.export != prev_export {
+        let export_changed = self.doc.export != prev_export;
+        let pointer_down = ctx.input(|i| i.pointer.any_down());
+        if self.export_session.frame(export_changed, pointer_down) {
+            let mut prev = self.doc.clone();
+            prev.export = prev_export;
+            self.history.push(prev);
+        }
+        if export_changed {
             self.mark_dirty();
         }
         if panel_actions.clear_corner_overrides && !self.doc.corner_overrides.is_empty() {
@@ -2095,11 +2159,14 @@ impl eframe::App for GridMarkApp {
         if let Some((max_colors, ignore_white, use_palette)) = panel_actions.trace_underlay {
             self.trace_underlay_to_grid(max_colors, ignore_white, use_palette);
         }
-        // グリッドが変わったら選択範囲（セル番号）は無効になる
+        // グリッドやセル数が変わったら選択範囲（セル番号）の整合性を保つ
         if self.selection_grid != self.cache.params {
             self.selection.clear();
             self.select_drag = None;
             self.selection_grid = self.cache.params.clone();
+        } else {
+            let cell_len = self.cache.cells.len();
+            self.selection.retain(|&idx| idx < cell_len);
         }
         if self.tool != PaintTool::Select && self.select_drag.take().is_some() {
             self.last_paint_pos = None;
@@ -2275,22 +2342,24 @@ impl eframe::App for GridMarkApp {
             self.status_message =
                 Some("テンプレートを適用しました（元に戻すで取り消せます）".to_string());
         }
-        let palette_colors = self.current_palette_colors();
-        if let Some(fills) = show_generator_window(
-            &ctx,
-            &mut self.generator_window,
-            &self.doc,
-            &self.cache.cells,
-            &self.cache.meshes,
-            &self.cache.spatial,
-            &self.cache.adjacency,
-            &palette_colors,
-        ) {
-            self.history.push(self.doc.clone());
-            self.doc.fills = fills;
-            self.mark_dirty();
-            self.status_message =
-                Some("ランダム案を適用しました（元に戻すで取り消せます）".to_string());
+        if self.generator_window.open {
+            let palette_colors = self.current_palette_colors();
+            if let Some(fills) = show_generator_window(
+                &ctx,
+                &mut self.generator_window,
+                &self.doc,
+                &self.cache.cells,
+                &self.cache.meshes,
+                &self.cache.spatial,
+                &self.cache.adjacency,
+                &palette_colors,
+            ) {
+                self.history.push(self.doc.clone());
+                self.doc.fills = fills;
+                self.mark_dirty();
+                self.status_message =
+                    Some("ランダム案を適用しました（元に戻すで取り消せます）".to_string());
+            }
         }
         if self.show_snapshots {
             let mut open = true;
@@ -2384,5 +2453,28 @@ fn setup_japanese_fonts(ctx: &egui::Context) {
             ctx.set_fonts(fonts);
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EditSession;
+
+    #[test]
+    fn slider_drag_is_one_undo_entry() {
+        let mut s = EditSession::default();
+        // ドラッグ中（途中で値が止まるフレームと、離したフレームの変更を含む）は 1 件
+        let drag = [(true, true), (false, true), (true, true), (true, false)];
+        let pushes = drag.iter().filter(|(c, d)| s.frame(*c, *d)).count();
+        assert_eq!(pushes, 1);
+        // 次のドラッグは別の 1 件
+        assert!(s.frame(true, true));
+        assert!(!s.frame(false, false));
+        // チェックボックスやキー操作は 1 回ごとに 1 件
+        assert!(s.frame(true, false));
+        assert!(s.frame(true, false));
+        // 変更のないクリックだけでは積まない
+        assert!(!s.frame(false, true));
+        assert!(s.frame(true, true));
     }
 }

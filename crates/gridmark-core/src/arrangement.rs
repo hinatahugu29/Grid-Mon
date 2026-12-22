@@ -101,6 +101,10 @@ fn slice_into(shape: &[Vec<Point>], paths: &[Vec<Point>], out: &mut Vec<Vec<Poin
         }
         // 穴の中心を通る縦線で切る
         let hole = &contours[1];
+        if hole.is_empty() {
+            out.push(outer.clone());
+            continue;
+        }
         let cx = hole.iter().map(|p| p[0]).sum::<f64>() / hole.len() as f64;
         let cut = vec![vec![[cx, DRAW_MIN - 10.0], [cx, DRAW_MAX + 10.0]]];
         slice_into(&contours, &cut, out, depth + 1);
@@ -482,7 +486,7 @@ pub fn slice_cells_with_guides(
                 c.paths.push(path);
             }
         }
-        return c.into_cells("g");
+        return c.into_cells("guide");
     }
 
     let prepared: Vec<(Option<BoundingBox>, Vec<Vec<Point>>)> = guides
@@ -521,7 +525,7 @@ pub fn slice_cells_with_guides(
     }
 
     if !sliced_faces.is_empty() {
-        for mut c in faces_to_cells(sliced_faces, "g") {
+        for mut c in faces_to_cells(sliced_faces, "guide") {
             let base = c.id.clone();
             let mut k = 1;
             while !used_ids.insert(c.id.clone()) {
@@ -594,13 +598,18 @@ pub fn symmetry_guide_shapes(guide: &GuideShape, symmetry: Symmetry) -> Vec<Guid
             sides,
             angle_deg,
         } => {
-            for p in symmetry_points([cx, cy], symmetry) {
+            let rad = angle_deg.to_radians();
+            let dir_pt = [cx + rad.cos() * 10.0, cy + rad.sin() * 10.0];
+            let centers = symmetry_points([cx, cy], symmetry);
+            let dirs = symmetry_points(dir_pt, symmetry);
+            for (p, dp) in centers.into_iter().zip(dirs) {
+                let new_angle = (dp[1] - p[1]).atan2(dp[0] - p[0]).to_degrees();
                 push_unique(GuideShape::Polygon {
                     cx: p[0],
                     cy: p[1],
                     r,
                     sides,
-                    angle_deg,
+                    angle_deg: new_angle,
                 });
             }
         }

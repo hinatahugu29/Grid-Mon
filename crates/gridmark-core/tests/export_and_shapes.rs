@@ -657,3 +657,76 @@ fn checkerboard_2color_saddle_and_outer_t_junction_no_gaps() {
         inner_shapes[0][0].len()
     );
 }
+
+/// P0/P1 セキュリティ・安全性・エッジケースのリグレッションテスト。
+#[test]
+fn hardening_regressions_non_ascii_nan_xml_escape_case_and_guides() {
+    use gridmark_core::arrangement::GuideShape;
+    use gridmark_core::export_common::SmoothMode;
+    use gridmark_core::geometry::parse_hex_color;
+    use gridmark_core::script::Recipe;
+
+    // 1. 非 ASCII 6/8 バイト文字列で UTF-8 境界パニックしない
+    assert_eq!(parse_hex_color("ああ"), None);
+    assert_eq!(parse_hex_color("#ああ"), None);
+    assert_eq!(parse_hex_color("あいう"), None);
+
+    // 2. NaN / Inf を含む ExportOptions でも SVG に "NaN" / "inf" が出ない
+    let mut doc = Document::default();
+    doc.fills.insert("s-1-1".into(), "#FF0000".into());
+    doc.fills.insert("s-1-2".into(), "#ff0000".into());
+    let cells = generate_cells(&doc.grid);
+    let bad_opts = ExportOptions {
+        trim: true,
+        padding: f64::NAN,
+        gap: f64::INFINITY,
+        corner: f64::NAN,
+        smooth_mode: SmoothMode::Curve,
+        smooth_strength: f64::NAN,
+        ..ExportOptions::default()
+    };
+    let svg = render_svg_from_cells_with_options(&doc, &cells, bad_opts);
+    assert!(!svg.contains("NaN") && !svg.contains("inf"), "{svg}");
+
+    // 3. 大文字/小文字混在の色（#FF0000 と #ff0000）が同色として 1 つの path に結合される
+    let normal_svg = render_svg_from_cells_with_options(&doc, &cells, ExportOptions::default());
+    assert_eq!(normal_svg.matches("<path ").count(), 1, "{normal_svg}");
+
+    // 4. 不正な色文字列が SVG 属性として XML エスケープされる
+    let mut evil = Document::default();
+    evil.fills
+        .insert("s-0-0".into(), r#"#ff0000" onclick="alert(1)"#.into());
+    let evil_svg = render_svg_from_cells_with_options(&evil, &cells, ExportOptions::default());
+    assert!(!evil_svg.contains(r#"onclick="alert"#), "{evil_svg}");
+    assert!(evil_svg.contains("&quot;"), "{evil_svg}");
+
+    // 5. ガイド分割セルが "guide-" プレフィックスを持ち Rings ("g-") と衝突せず clear できる
+    let mut gdoc = Document::default();
+    gdoc.guides.push(GuideShape::Circle {
+        cx: 500.0,
+        cy: 500.0,
+        r: 200.0,
+    });
+    let gcells = gdoc.generate_cells();
+    assert!(
+        gcells.iter().any(|c| c.id.starts_with("guide-")),
+        "ガイド分割セルが guide- プレフィックスを持つ"
+    );
+    for c in &gcells {
+        gdoc.fills.insert(c.id.clone(), "#112233".into());
+    }
+    gdoc.clear_current_grid_fills();
+    assert!(
+        gdoc.fills.is_empty(),
+        "clear_current_grid_fills でガイド分割セルも消去される"
+    );
+
+    // 6. コメントを挟んだ末尾カンマ付きレシピ JSON がパースできる
+    let recipe_json = r#"{
+        "ops": [
+            {"op": "rect", "from": [0.1, 0.1], "to": [0.5, 0.5]}, /* trailing comma */
+        ], // trailing comma
+    }"#;
+    let parsed = Recipe::from_json_str(recipe_json).expect("relaxed json should parse");
+    assert_eq!(parsed.ops.len(), 1);
+}

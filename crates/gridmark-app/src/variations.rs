@@ -1,12 +1,12 @@
 //! 配色バリエーション比較ウィンドウ（反転・グレースケール・色相回転・明度違いを並べて比較し、適用できる）。
 
-use eframe::egui::{self, Color32};
+use eframe::egui;
 use gridmark_core::color::{ColorVariation, apply_variation};
-use gridmark_core::document::{Background, Document};
+use gridmark_core::document::Document;
 use gridmark_core::geometry::CellRenderMesh;
 use gridmark_core::grids::Cell;
 
-use crate::panel::draw_mini_preview;
+use crate::panel::{background_color, draw_mini_preview};
 
 const VARIATIONS: [(&str, ColorVariation); 8] = [
     ("反転", ColorVariation::Invert),
@@ -20,14 +20,6 @@ const VARIATIONS: [(&str, ColorVariation); 8] = [
 ];
 
 const PREVIEW_SIZE: f32 = 120.0;
-
-fn background_color(bg: Background) -> Color32 {
-    match bg {
-        Background::Transparent => Color32::from_rgb(38, 42, 50),
-        Background::White => Color32::WHITE,
-        Background::Black => Color32::BLACK,
-    }
-}
 
 /// ウィンドウを表示し、「適用」が押されたバリエーションを返す。
 pub fn show_variations_window(

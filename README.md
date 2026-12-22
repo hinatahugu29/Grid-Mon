@@ -216,6 +216,7 @@ grid-mon-cli apply recipe.json -o out.json --strict
 `render_preview`（プレビュー画像を返す）/ `describe` / `undo` / `redo` / `save_document` / `export`（SVG / PNG / favicon 一式、外殻スムージング・角丸・面取り・隙間・レイヤーグループ対応）を使えます。
 Claude Code・Claude Desktop・Cursor・VS Code・Codex CLI・Gemini CLI への登録方法、つながったかの確かめ方、
 うまくいかないときの対処は **[docs/mcp-setup.md](docs/mcp-setup.md)** にまとめています。
+`grid-mon-cli mcp --workspace-root <フォルダー>` で起動すると、読み書きをそのフォルダーの中だけに制限できます。
 
 AI が「描く → 画像で確かめる → 直す」を繰り返して図を作り、最後に保存ファイルを人がアプリで仕上げる、という使い方を想定しています。
 

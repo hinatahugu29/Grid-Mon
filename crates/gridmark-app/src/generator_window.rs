@@ -1,13 +1,13 @@
 //! 現在のグリッド・対称・パレットからランダムな幾何学マーク案を複数生成して比較するウィンドウ。
 
-use eframe::egui::{self, Color32};
-use gridmark_core::document::{Background, Document, Fills, Symmetry};
+use eframe::egui;
+use gridmark_core::document::{Document, Fills, Symmetry};
 use gridmark_core::generate::{GenerateOptions, generate_random_mark};
 use gridmark_core::geometry::{CellRenderMesh, SpatialIndex};
 use gridmark_core::grids::{Cell, GridParams};
 
 use crate::i18n;
-use crate::panel::draw_mini_preview;
+use crate::panel::{background_color, draw_mini_preview};
 
 const CANDIDATE_COUNT: usize = 9;
 const PREVIEW_SIZE: f32 = 112.0;
@@ -37,14 +37,6 @@ impl Default for GeneratorWindow {
             cached_seed: 0,
             cached_ratio_bits: 0,
         }
-    }
-}
-
-fn bg_color(bg: Background) -> Color32 {
-    match bg {
-        Background::Transparent => Color32::from_rgb(38, 42, 50),
-        Background::White => Color32::WHITE,
-        Background::Black => Color32::BLACK,
     }
 }
 
@@ -92,7 +84,7 @@ pub fn show_generator_window(
 
     let mut chosen = None;
     let mut open = win.open;
-    let bg = bg_color(doc.background);
+    let bg = background_color(doc.background);
 
     egui::Window::new("ランダム案生成（アイデア出し）")
         .open(&mut open)

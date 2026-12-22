@@ -25,15 +25,19 @@ pub enum SelectionTransform {
 pub fn select_in_rect(cells: &[Cell], spatial: &SpatialIndex, a: Point, b: Point) -> Vec<usize> {
     let (x0, x1) = (a[0].min(b[0]), a[0].max(b[0]));
     let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
-    let mut out: Vec<usize> = cells
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| c.points.len() >= 3)
-        .filter(|(_, c)| {
+    let mut out: Vec<usize> = spatial
+        .query_rect(x0, y0, x1, y1)
+        .into_iter()
+        .filter(|&i| {
+            let Some(c) = cells.get(i) else {
+                return false;
+            };
+            if c.points.len() < 3 {
+                return false;
+            }
             let p = polygon_centroid(&c.points);
             p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1
         })
-        .map(|(i, _)| i)
         .collect();
     if out.is_empty()
         && let Some(idx) = spatial.hit_test(a, cells)

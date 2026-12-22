@@ -1,16 +1,13 @@
 //! クリーンな SVG 書き出し（自前 XML 生成 + i_overlay による同色セル結合・フィレット・面取り・レイヤー別グループ）。
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::fs;
 use std::path::Path;
 
 use crate::CANVAS_SIZE;
-use crate::document::{Background, Document, Fills};
+use crate::document::{Background, Document, Fills, write_atomic};
 use crate::export_common::{
-    CornerOverride, ExportOptions, MAX_CORNER, PathCmd, build_vertex_color_counts, cell_shape,
-    contour_path_styled, export_view_box, merged_shapes_for_export, typical_cell_size,
-    union_polygons,
+    CornerOverride, ExportOptions, MAX_CORNER, PathCmd, build_merged_color_shapes, cell_shape,
+    contour_path_styled, export_view_box, group_cells_by_color, typical_cell_size, union_polygons,
 };
 use crate::geometry::Point;
 use crate::grids::Cell;
@@ -19,6 +16,9 @@ use crate::grids::Cell;
 pub type SvgExportOptions = ExportOptions;
 
 fn format_coord(v: f64) -> String {
+    if !v.is_finite() {
+        return "0".to_string();
+    }
     let rounded = (v * 100.0).round() / 100.0;
     let cleaned = if rounded.abs() < 1e-9 { 0.0 } else { rounded };
     let s = format!("{cleaned:.2}");
@@ -92,21 +92,11 @@ fn render_fills_svg_block(
     indent: &str,
     id_prefix: Option<&str>,
 ) {
-    let mut grouped: BTreeMap<&str, Vec<&Cell>> = BTreeMap::new();
-    for cell in cells {
-        if let Some(color) = fills.get(&cell.id) {
-            grouped.entry(color.as_str()).or_default().push(cell);
-        }
-    }
     let has_corner_mod = radius > 0.0 || !overrides.is_empty();
 
     if options.merge_same_color {
-        let counts = build_vertex_color_counts(fills, cells);
-        for (color, group_cells) in grouped {
-            let shapes = merged_shapes_for_export(&group_cells, &options, cell_size, &counts);
-            if shapes.is_empty() {
-                continue;
-            }
+        let color_shapes = build_merged_color_shapes(fills, cells, &options, cell_size);
+        for (color, shapes) in color_shapes {
             let mut d = String::new();
             for shape in &shapes {
                 for contour in shape {
@@ -124,25 +114,28 @@ fn render_fills_svg_block(
                 }
             }
             if !d.is_empty() {
-                let cid = color_id(color);
+                let cid = color_id(&color);
                 let id = match id_prefix {
                     Some(p) => format!("{p}-{cid}"),
                     None => cid,
                 };
+                let fill_attr = escape_xml_attr(&color);
                 let _ = writeln!(
                     svg,
-                    r#"{indent}<path id="{id}" fill="{color}" fill-rule="evenodd" d="{d}" />"#
+                    r#"{indent}<path id="{id}" fill="{fill_attr}" fill-rule="evenodd" d="{d}" />"#
                 );
             }
         }
     } else {
+        let grouped = group_cells_by_color(fills, cells);
         for (color, group_cells) in grouped {
-            let cid = color_id(color);
+            let cid = color_id(&color);
             let id = match id_prefix {
                 Some(p) => format!("{p}-{cid}"),
                 None => cid,
             };
-            let _ = writeln!(svg, r#"{indent}<g id="{id}" fill="{color}">"#);
+            let fill_attr = escape_xml_attr(&color);
+            let _ = writeln!(svg, r#"{indent}<g id="{id}" fill="{fill_attr}">"#);
             for cell in group_cells {
                 if cell.points.len() < 3 {
                     continue;
@@ -189,7 +182,7 @@ pub fn render_svg_from_cells_with_options(
 ) -> String {
     let vb = export_view_box(doc, cells, &options);
     let cell_size = typical_cell_size(cells);
-    let radius = if options.corner > 0.0 {
+    let radius = if options.corner.is_finite() && options.corner > 0.0 {
         options.corner.clamp(0.0, MAX_CORNER) * cell_size
     } else {
         0.0
@@ -291,13 +284,8 @@ pub fn export_svg_to_file_with_options(
     path: &Path,
 ) -> Result<(), String> {
     let svg = render_svg_from_cells_with_options(doc, cells, options);
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("ディレクトリの作成に失敗しました: {e}"))?;
-    }
-    fs::write(path, svg).map_err(|e| format!("SVG ファイルの書き込みに失敗しました: {e}"))
+    write_atomic(path, svg.as_bytes())
+        .map_err(|e| format!("SVG ファイルの書き込みに失敗しました: {e}"))
 }
 
 /// SVG を指定パスへ書き出す（同色結合デフォルト ON）。

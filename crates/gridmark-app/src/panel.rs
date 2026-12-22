@@ -1,6 +1,5 @@
 //! 右側操作パネルの UI 構築。
 
-use crate::render_cache::FillRenderCache;
 use eframe::egui::{self, Color32, Mesh, Pos2, Shape, Stroke, Vec2};
 use gridmark_core::CANVAS_SIZE;
 use gridmark_core::arrangement::GuidePreset;
@@ -90,12 +89,20 @@ pub const PALETTE_PRESETS: [PalettePreset; 5] = [
     },
 ];
 
+/// ミニプレビュー共通の背景色。
+pub fn background_color(bg: Background) -> Color32 {
+    match bg {
+        Background::Transparent => Color32::from_rgb(38, 42, 50),
+        Background::White => Color32::WHITE,
+        Background::Black => Color32::BLACK,
+    }
+}
+
 /// パネル上のユーザー操作で発生したアクション。
 #[derive(Debug, Default)]
 pub struct PanelActions {
     /// ペン（false）または消しゴム（true）の太さの変更。
     pub set_tool_size: Option<(bool, u8)>,
-    pub grid_changed: bool,
     /// 密度スライダーをドラッグ中か（ドラッグ中の連続変更を 1 回の Undo にまとめる）。
     pub density_dragging: bool,
     pub doc_changed: bool,
@@ -149,10 +156,8 @@ pub struct PanelState<'a> {
     pub doc: &'a mut Document,
     /// 密度スライダーをドラッグ中で、まだ適用していない値。
     pub density_drag: &'a mut Option<u32>,
-    /// 塗りの描画キャッシュ（将来の高速プレビュー用に保持）。
-    #[allow(dead_code)]
-    pub fill_cache: &'a mut FillRenderCache,
-    pub cells: &'a [Cell],
+    /// 各レイヤーの現在のグリッドで塗られたセル数キャッシュ。
+    pub layer_filled_counts: &'a [usize],
     pub active_color_rgb: &'a mut [u8; 3],
     pub palette_preset_idx: &'a mut usize,
     pub custom_palettes: &'a [CustomPalette],
@@ -214,7 +219,6 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
                         state.doc.grid.grid_type = gt;
                         // 種別ごとの密度の上限に合わせる
                         state.doc.grid.density = state.doc.grid.clamped_density();
-                        actions.grid_changed = true;
                         actions.doc_changed = true;
                     }
                 }
@@ -269,7 +273,6 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
             }
         });
         if state.doc.grid.density != prev_density {
-            actions.grid_changed = true;
             actions.doc_changed = true;
         }
         ui.separator();
@@ -658,16 +661,13 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
         // 6b. レイヤー（上が手前）
         section_heading(ui, i18n::SEC_LAYERS);
         let count = state.doc.layer_count();
-        let active = state.doc.active_layer.min(count - 1);
+        let active = state.doc.active_layer.min(count.saturating_sub(1));
         for i in (0..count).rev() {
             let (name, visible) = match state.doc.layers.get(i) {
                 Some(l) => (l.name.clone(), l.visible),
                 None => ("レイヤー 1".to_string(), true),
             };
-            let cells_in_grid = {
-                let fills = state.doc.layer_fills(i);
-                state.cells.iter().filter(|c| fills.contains_key(&c.id)).count()
-            };
+            let cells_in_grid = state.layer_filled_counts.get(i).copied().unwrap_or(0);
             ui.horizontal(|ui| {
                 let mut vis = visible;
                 if ui

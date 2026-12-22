@@ -1,13 +1,13 @@
 //! スターターテンプレート（作例レシピ）ギャラリーウィンドウ。
 
-use eframe::egui::{self, Color32};
-use gridmark_core::document::{Background, Document};
+use eframe::egui;
+use gridmark_core::document::Document;
 use gridmark_core::geometry::{CellRenderMesh, build_cell_meshes};
 use gridmark_core::grids::{Cell, generate_cells};
 use gridmark_core::script::{Recipe, apply_recipe};
 
 use crate::i18n;
-use crate::panel::draw_mini_preview;
+use crate::panel::{background_color, draw_mini_preview};
 
 const PREVIEW_SIZE: f32 = 112.0;
 
@@ -116,14 +116,6 @@ impl GalleryWindow {
     }
 }
 
-fn bg_color(bg: Background) -> Color32 {
-    match bg {
-        Background::Transparent => Color32::from_rgb(38, 42, 50),
-        Background::White => Color32::WHITE,
-        Background::Black => Color32::BLACK,
-    }
-}
-
 /// テンプレートギャラリーを描画し、選ばれた `Document` を返す。
 pub fn show_gallery_window(ctx: &egui::Context, win: &mut GalleryWindow) -> Option<Document> {
     if !win.open {
@@ -151,7 +143,7 @@ pub fn show_gallery_window(ctx: &egui::Context, win: &mut GalleryWindow) -> Opti
                                 &item.doc,
                                 &item.cells,
                                 &item.meshes,
-                                bg_color(item.doc.background),
+                                background_color(item.doc.background),
                                 None,
                             );
                             ui.strong(item.name);
