@@ -1499,5 +1499,27 @@
     "uploaded_images": [],
     "notes": "アプリの画面操作は未確認。版 2 のファイルを v1.5.0 以前で開くと、ガイド分割セルの塗りは表示されない。",
     "artifacts": []
+  },
+  {
+    "timestamp": "2026-12-22T10:26:08+09:00",
+    "user_request_summary": "版番号を 1.6.0 に上げ、タグを Push する依頼。",
+    "task_summary": "Cargo.toml・Cargo.lock・README（日英）・docs/mcp-setup.md の版の記載を 1.6.0 に更新し、注釈付きタグ v1.6.0 の Push で GitHub Actions による自動リリースを起動した。",
+    "ai_interpretation": "つまり、今回の修正を含む配布 zip を v1.6.0 として公開したいということですね。",
+    "status": "completed",
+    "files_changed": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "README.en.md",
+      "docs/mcp-setup.md",
+      "agent-work-log.json"
+    ],
+    "executed_actions": [
+      "版番号を 1.6.0 に更新し、リリースビルド・全テスト・Clippy を確認",
+      "コミットと注釈付きタグ v1.6.0 を origin へ Push"
+    ],
+    "uploaded_images": [],
+    "notes": "保存形式の版が 2 になったため、1.6.0 で保存したファイルを 1.5.0 以前で開くと作図ガイドで分割したマスの塗りは表示されない。",
+    "artifacts": []
   }
 ]

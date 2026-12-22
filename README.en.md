@@ -5,7 +5,7 @@
 Grid-Mon is a fast, fully local desktop app for sketching logos, icons and emblems by filling the cells of geometric grids.
 You can also make designs together with AI: chat AIs, MCP-capable AI clients and image-generation AIs.
 
-Current version: 1.5.0 (check with `grid-mon-cli --version`)
+Current version: 1.6.0 (check with `grid-mon-cli --version`)
 
 ![Grid-Mon Showcase](docs/images/hero-showcase.png)
 
