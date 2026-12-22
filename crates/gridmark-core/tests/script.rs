@@ -385,3 +385,35 @@ fn describe_includes_export_and_guides_and_warnings_fire() {
     assert!(text2.contains("隙間=5%"), "{text2}");
     assert!(text2.contains("トリム(余白15%)"), "{text2}");
 }
+
+#[test]
+fn recipe_palette_names_colors_once() {
+    let mut doc = Document::default();
+    let recipe = Recipe::from_json_str(
+        r##"{
+            "palette": {"main": "#1e3a8a", "accent": "#facc15"},
+            "color": "$main",
+            "ops": [
+                {"op": "rect", "from": [0, 0], "to": [1, 1]},
+                {"op": "point", "at": [0.5, 0.5], "color": "$accent"},
+                {"op": "text", "rows": ["$a"], "legend": {"$": "$accent", "a": "$main"}, "region": [0, 0, 0.25, 0.125]}
+            ]
+        }"##,
+    )
+    .unwrap();
+    assert!(recipe.notes.is_empty(), "{:?}", recipe.notes);
+    let report = apply_recipe(&mut doc, &recipe);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let mut used: Vec<String> = doc.fills.values().cloned().collect();
+    used.sort();
+    used.dedup();
+    assert_eq!(used, ["#1e3a8a", "#facc15"]);
+
+    // 定義していない名前・palette なしの参照・palette の形の誤りはエラーで知らせる
+    let e = Recipe::from_json_str(r##"{"palette": {"main": "#000"}, "ops": [{"op": "color", "value": "$mian"}]}"##)
+        .unwrap_err();
+    assert!(e.contains("$mian") && e.contains("$main"), "{e}");
+    let e = Recipe::from_json_str(r#"{"ops": [{"op": "color", "value": "$main"}]}"#).unwrap_err();
+    assert!(e.contains("palette がありません"), "{e}");
+    assert!(Recipe::from_json_str(r##"{"palette": ["#000"], "ops": []}"##).is_err());
+}

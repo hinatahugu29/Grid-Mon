@@ -1305,6 +1305,33 @@ impl GridMarkApp {
         }
     }
 
+    fn export_kit(&mut self) {
+        let Some(dir) = rfd::FileDialog::new()
+            .set_title("バリエーション一式の書き出し先フォルダ")
+            .pick_folder()
+        else {
+            return;
+        };
+        match gridmark_core::export_kit::export_logo_kit(
+            &self.doc,
+            &self.cache.cells,
+            &self.doc.export,
+            self.png_size,
+            &dir,
+        ) {
+            Ok(files) => {
+                self.status_message = Some(format!(
+                    "バリエーション一式（{} ファイル、PNG は {}px）を書き出しました",
+                    files.len(),
+                    self.png_size
+                ));
+            }
+            Err(err) => {
+                self.status_message = Some(format!("バリエーション一式の書き出しエラー: {err}"));
+            }
+        }
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         // ヘルプウィンドウを Esc で閉じる
         if self.show_shortcuts_help && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -1827,6 +1854,10 @@ impl eframe::App for GridMarkApp {
                         ui.close();
                         self.export_favicon();
                     }
+                    if ui.button(i18n::MENU_EXPORT_KIT).clicked() {
+                        ui.close();
+                        self.export_kit();
+                    }
                 });
 
                 ui.menu_button(i18n::MENU_EDIT, |ui| {
@@ -2077,6 +2108,9 @@ impl eframe::App for GridMarkApp {
         }
         if panel_actions.export_favicon {
             self.export_favicon();
+        }
+        if panel_actions.export_kit {
+            self.export_kit();
         }
         if let Some(tf) = panel_actions.selection_transform {
             self.apply_selection_transform(tf);

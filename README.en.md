@@ -31,6 +31,11 @@ If you have the release zip (`Grid-Mon-<version>-windows-x64.zip`), extract it a
 | `THIRD-PARTY-LICENSES.txt` | Licenses of the bundled third-party libraries |
 | `examples\recipes\` | Example recipes |
 
+**About the warning on first launch**: the exe files are not code-signed, so Windows SmartScreen may show
+"Windows protected your PC". If you trust where the package came from, click "More info" → "Run anyway"
+(it is not shown again). If you downloaded the zip, right-click it → Properties → check "Unblock" before
+extracting to make the warning less likely.
+
 Settings and autosave go to `%APPDATA%\Grid-Mon\`. To uninstall, delete the extracted folder and that folder.
 
 You can build the release package from source with `scripts\package.ps1` (see [Build and run](#build-and-run)).

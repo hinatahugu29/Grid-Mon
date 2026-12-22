@@ -19,7 +19,7 @@ use gridmark_core::document::Document;
 use gridmark_core::script::{Recipe, apply_recipe};
 
 use common::{
-    ExportSettings, MAX_EXPORT_SIZE, TraceRequest, export_favicon, export_png, export_svg,
+    ExportSettings, MAX_EXPORT_SIZE, TraceRequest, export_favicon, export_kit, export_png, export_svg,
     load_image, parse_palette, read_input, report_text, summary, trace_into,
 };
 
@@ -48,6 +48,8 @@ apply のオプション:
   --svg <path>        SVG を書き出す
   --png <path>        PNG を書き出す（--size で一辺のピクセル数、16〜8192、既定 1024）
   --favicon-dir <dir> favicon.ico と各サイズ PNG 一式を指定ディレクトリへ書き出す
+  --kit-dir <dir>     ロゴのバリエーション一式（カラー・白地・単色の黒・単色の白・黒地に白。
+                      SVG と PNG）を指定ディレクトリへ書き出す
   --trim / --no-trim  書き出しを塗った範囲に合わせて切り抜く／切り抜かない
   --padding <0..0.5>  トリム時の余白割合（既定は文書設定または 0.1）
   --corner <0..4.0>   角丸・フィレット半径（セル一辺に対する倍率）
@@ -62,7 +64,7 @@ apply のオプション:
   --text-size N       結果の文字の図の大きさ（0 で表示しない、最大 96）
   --strict            警告があれば終了コード 2 で終わる
 
-trace のオプション（-o / --svg / --png / --favicon-dir / --size / --trim / --base / --text-size / --strict も使える）:
+trace のオプション（-o / --svg / --png / --favicon-dir / --kit-dir / --size / --trim / --base / --text-size / --strict も使える）:
   --type <種類>       グリッドの種類（square / hex / polar など。既定は文書のまま＝新規なら square）
   --density N         密度（上限は種類ごと。四角・六角形は 256 まで）
   --colors N          減色後の色数（既定 6、0 で減色しない）
@@ -78,6 +80,7 @@ struct Args {
     svg: Option<PathBuf>,
     png: Option<PathBuf>,
     favicon_dir: Option<PathBuf>,
+    kit_dir: Option<PathBuf>,
     export: ExportSettings,
     text_size: Option<usize>,
     strict: bool,
@@ -99,6 +102,7 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
         svg: None,
         png: None,
         favicon_dir: None,
+        kit_dir: None,
         export: ExportSettings::default(),
         text_size: None,
         strict: false,
@@ -126,6 +130,7 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
             "--svg" => a.svg = Some(value("--svg")?.into()),
             "--png" => a.png = Some(value("--png")?.into()),
             "--favicon-dir" => a.favicon_dir = Some(value("--favicon-dir")?.into()),
+            "--kit-dir" => a.kit_dir = Some(value("--kit-dir")?.into()),
             "--size" => {
                 let s: u32 = value("--size")?
                     .parse()
@@ -256,6 +261,10 @@ fn write_outputs(doc: &Document, a: &Args) -> Result<Vec<String>, String> {
         let files = export_favicon(doc, dir, a.export)?;
         written.push(format!("favicon ({} ファイル): {}", files.len(), dir.display()));
     }
+    if let Some(dir) = &a.kit_dir {
+        let files = export_kit(doc, dir, a.export)?;
+        written.push(format!("バリエーション一式 ({} ファイル): {}", files.len(), dir.display()));
+    }
     Ok(written)
 }
 
@@ -275,7 +284,7 @@ fn finalize_doc_command(
     }
     if written.is_empty() {
         eprintln!(
-            "注意: -o / --svg / --png / --favicon-dir のいずれも指定されていないため、結果は保存されていません"
+            "注意: -o / --svg / --png / --favicon-dir / --kit-dir のいずれも指定されていないため、結果は保存されていません"
         );
     }
     for w in written {
@@ -362,8 +371,8 @@ fn run(raw: Vec<String>) -> Result<ExitCode, String> {
                 return Err("render には保存ファイルを 1 つ指定してください".into());
             };
             let doc = Document::load_from_file(doc_path.as_ref())?;
-            if a.svg.is_none() && a.png.is_none() && a.favicon_dir.is_none() {
-                return Err("--svg / --png / --favicon-dir のいずれかを指定してください".into());
+            if a.svg.is_none() && a.png.is_none() && a.favicon_dir.is_none() && a.kit_dir.is_none() {
+                return Err("--svg / --png / --favicon-dir / --kit-dir のいずれかを指定してください".into());
             }
             for w in write_outputs(&doc, &a)? {
                 println!("{w}");

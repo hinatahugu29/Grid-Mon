@@ -270,3 +270,61 @@ fn trace_oklab_roundtrip_and_scale_offset() {
     assert!(!fills.contains_key("s-1-0"), "左端は範囲外");
     assert!(fills.contains_key("s-1-2") && fills.contains_key("s-1-3"), "右半分の中央が塗られる");
 }
+
+#[test]
+fn logo_kit_writes_color_and_monochrome_variants() {
+    use gridmark_core::export_kit::{export_logo_kit, monochrome};
+
+    let mut doc = Document {
+        grid: GridParams {
+            grid_type: GridType::Square,
+            density: 4,
+        },
+        ..Default::default()
+    };
+    let cells = generate_cells(&doc.grid);
+    doc.fills.insert(cells[0].id.clone(), "#ff0000".into());
+    doc.fills.insert(cells[5].id.clone(), "#00ff00".into());
+    doc.add_layer();
+    doc.fills.insert(cells[10].id.clone(), "#0000ff".into());
+
+    // 単色化: レイヤーを重ねて 1 枚にし、暗い側の色（赤・青）だけをインクにして明るい緑は抜く
+    let mono = monochrome(&doc, "#000000");
+    assert!(mono.layers.is_empty());
+    assert_eq!(mono.fills.len(), 2);
+    assert!(mono.fills.values().all(|c| c == "#000000"));
+    assert!(!mono.fills.contains_key(&cells[5].id));
+
+    // 明るさがほぼ同じ色だけなら、すべてインクにする
+    let mut flat = Document {
+        grid: doc.grid.clone(),
+        ..Default::default()
+    };
+    flat.fills.insert(cells[0].id.clone(), "#1e3a8a".into());
+    flat.fills.insert(cells[1].id.clone(), "#1e4a8a".into());
+    assert_eq!(monochrome(&flat, "#ffffff").fills.len(), 2);
+
+    let dir = std::env::temp_dir().join(format!("gridmon-kit-{}", std::process::id()));
+    let files = export_logo_kit(&doc, &cells, &ExportOptions::default(), 64, &dir).unwrap();
+    assert_eq!(
+        files,
+        [
+            "logo-color.svg",
+            "logo-color.png",
+            "logo-color-on-white.png",
+            "logo-black.svg",
+            "logo-black.png",
+            "logo-white.svg",
+            "logo-white.png",
+            "logo-white-on-black.png"
+        ]
+    );
+    for f in &files {
+        assert!(dir.join(f).metadata().unwrap().len() > 0, "{f}");
+    }
+    let black_svg = std::fs::read_to_string(dir.join("logo-black.svg")).unwrap();
+    assert!(black_svg.contains("#000000") && !black_svg.contains("#ff0000"));
+    let color_svg = std::fs::read_to_string(dir.join("logo-color.svg")).unwrap();
+    assert!(color_svg.contains("#ff0000") && color_svg.contains("#0000ff"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

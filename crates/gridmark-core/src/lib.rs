@@ -5,6 +5,7 @@ pub mod brush;
 pub mod color;
 pub mod document;
 pub mod export_common;
+pub mod export_kit;
 pub mod export_png;
 pub mod export_svg;
 pub mod generate;

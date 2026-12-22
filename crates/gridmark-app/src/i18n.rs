@@ -18,6 +18,7 @@ pub const MENU_EXPORT_SVG: &str = "SVG 書き出し... (Ctrl+E)";
 pub const MENU_COPY_SVG: &str = "SVG をクリップボードへコピー (Ctrl+Shift+C)";
 pub const MENU_EXPORT_PNG: &str = "PNG 書き出し...";
 pub const MENU_EXPORT_FAVICON: &str = "favicon セット書き出し...";
+pub const MENU_EXPORT_KIT: &str = "バリエーション一式を書き出し（カラー・単色の黒/白）...";
 
 pub const MENU_EDIT: &str = "編集";
 pub const MENU_UNDO: &str = "元に戻す (Ctrl+Z)";
@@ -113,6 +114,7 @@ pub const BTN_COPY_JSON: &str = "JSON コピー";
 pub const MENU_COPY_PNG: &str = "PNG をクリップボードへコピー";
 pub const MENU_COPY_JSON: &str = "保存データ（JSON）をクリップボードへコピー";
 pub const BTN_EXPORT_FAVICON: &str = "favicon セット書き出し...";
+pub const BTN_EXPORT_KIT: &str = "バリエーション一式...";
 pub const LABEL_TRIM: &str = "塗った範囲に合わせて余白を詰める";
 pub const LABEL_PADDING: &str = "余白";
 pub const LABEL_GAP: &str = "セル間の隙間";

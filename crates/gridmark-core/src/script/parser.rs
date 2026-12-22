@@ -156,6 +156,82 @@ fn op_keys(op: &str) -> Option<&'static [&'static str]> {
 }
 
 /// 綴り間違いなどで無視される項目を見つける（AI が書いたレシピの誤りに気づけるように）。
+/// `"$名前"` の形の文字列か（`$` の後は英数字・`_`・`-`）。
+fn palette_ref(s: &str) -> Option<&str> {
+    let name = s.strip_prefix('$')?;
+    let mut chars = name.chars();
+    let first = chars.next()?;
+    (first.is_ascii_alphabetic() || first == '_')
+        .then_some(())
+        .filter(|_| chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .map(|_| name)
+}
+
+/// レシピの `palette`（色の名前 → `#rrggbb`）を取り除き、`"$名前"` をその色に置き換える。
+///
+/// 置き換えるのは `"$名前"` の形の文字列だけで、`text` の `rows`（文字の図）は対象外。
+/// palette にない名前を使ったときはエラーにする（どの名前が使えるかも知らせる）。
+fn resolve_palette(value: &mut serde_json::Value) -> Result<(), String> {
+    use serde_json::Value;
+    let palette = match value.as_object_mut().and_then(|o| o.remove("palette")) {
+        None | Some(Value::Null) => serde_json::Map::new(),
+        Some(Value::Object(map)) => map,
+        Some(other) => {
+            return Err(format!(
+                "palette は {{\"名前\": \"#rrggbb\"}} の形で書きます（受け取った値: {other}）"
+            ));
+        }
+    };
+    let mut colors = std::collections::BTreeMap::new();
+    for (name, v) in &palette {
+        let hex = v.as_str().ok_or_else(|| {
+            format!("palette の {name} は色（\"#rrggbb\"）の文字列で書きます（受け取った値: {v}）")
+        })?;
+        colors.insert(name.trim_start_matches('$').to_string(), hex.to_string());
+    }
+    fn walk(
+        v: &mut Value,
+        colors: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        match v {
+            Value::String(s) => {
+                if let Some(name) = palette_ref(s) {
+                    match colors.get(name) {
+                        Some(hex) => *s = hex.clone(),
+                        None => {
+                            let known: Vec<String> =
+                                colors.keys().map(|k| format!("${k}")).collect();
+                            return Err(format!(
+                                "色の名前 ${name} が palette にありません（{}）",
+                                if known.is_empty() {
+                                    "palette がありません。{\"palette\": {\"main\": \"#1e3a8a\"}} のように定義します".to_string()
+                                } else {
+                                    format!("使える名前: {}", known.join(", "))
+                                }
+                            ));
+                        }
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    walk(item, colors)?;
+                }
+            }
+            Value::Object(map) => {
+                for (k, item) in map.iter_mut() {
+                    if k != "rows" {
+                        walk(item, colors)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    walk(value, &colors)
+}
+
 fn unknown_key_notes(value: &serde_json::Value) -> Vec<String> {
     let mut notes = Vec::new();
     let Some(obj) = value.as_object() else {
@@ -330,6 +406,8 @@ impl Recipe {
                 }
             }
         }
+        let mut value = value;
+        resolve_palette(&mut value)?;
         let notes = unknown_key_notes(&value);
         let mut recipe: Recipe = serde_json::from_value(value)
             .map_err(|e| format!("レシピの書式が正しくありません: {e}"))?;

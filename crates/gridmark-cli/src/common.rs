@@ -131,6 +131,22 @@ pub fn export_favicon(
     export_favicon_set(doc, &ctx.cells, &settings.resolve(doc.export), dir)
 }
 
+/// ロゴのバリエーション一式（カラー・白地・単色の黒・単色の白・黒地に白）を書き出す。
+pub fn export_kit(
+    doc: &Document,
+    dir: &Path,
+    settings: ExportSettings,
+) -> Result<Vec<String>, String> {
+    let ctx = GridContext::for_document(doc);
+    gridmark_core::export_kit::export_logo_kit(
+        doc,
+        &ctx.cells,
+        &settings.resolve(doc.export),
+        settings.size,
+        dir,
+    )
+}
+
 pub fn render_png(doc: &Document, settings: ExportSettings) -> Result<Vec<u8>, String> {
     let ctx = GridContext::for_document(doc);
     render_png_bytes_with_options(doc, &ctx.cells, settings.size, &settings.resolve(doc.export))

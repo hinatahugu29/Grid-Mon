@@ -274,6 +274,40 @@ mod tests {
     }
 
     #[test]
+    fn compare_recipes_renders_variants_without_changing_the_document() {
+        let mut s = Session::new(None);
+        let before = s.doc.clone();
+        let r = call(
+            &mut s,
+            1,
+            "tools/call",
+            json!({"name": "compare_recipes", "arguments": {"size": 96, "variants": [
+                {"color": "#ff0000", "ops": [{"op": "rect", "from": [0, 0], "to": [1, 1]}]},
+                {"grid": {"type": "hex", "density": 10}, "ops": [{"op": "circle", "center": [0.5, 0.5], "radius": 0.3}]}
+            ]}}),
+        );
+        assert_eq!(r["result"]["isError"], false);
+        let content = r["result"]["content"].as_array().unwrap();
+        let t = content[0]["text"].as_str().unwrap();
+        assert!(t.contains("案 1:") && t.contains("#ff0000") && t.contains("案 2: グリッド hex"));
+        assert_eq!(content[1]["type"], "image");
+        let png = crate::common::base64_decode(content[1]["data"].as_str().unwrap()).unwrap();
+        let img = image::load_from_memory(&png).unwrap();
+        assert_eq!((img.width(), img.height()), (2 * 96 + 3 * 8, 96 + 2 * 8));
+        assert_eq!(s.doc, before);
+
+        for bad in [json!([]), json!([{"ops": [{"op": "nope"}]}]), json!("x")] {
+            let r = call(
+                &mut s,
+                2,
+                "tools/call",
+                json!({"name": "compare_recipes", "arguments": {"variants": bad}}),
+            );
+            assert_eq!(r["result"]["isError"], true, "{bad}");
+        }
+    }
+
+    #[test]
     fn out_of_range_numbers_are_clamped_with_a_warning() {
         let mut s = Session::new(None);
         let text_of = |r: &Value| -> String {

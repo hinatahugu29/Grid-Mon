@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::common::{
     ExportSettings, GUIDE, MAX_EXPORT_SIZE, TraceRequest, base64, base64_decode, decode_image,
-    export_favicon, export_png, export_svg, load_image, parse_palette, render_png, report_text,
+    export_favicon, export_kit, export_png, export_svg, load_image, parse_palette, render_png, report_text,
     summary, trace_into,
 };
 
@@ -23,6 +23,69 @@ pub(crate) fn text(s: &str) -> Value {
 fn preview_image(session: &Session, settings: ExportSettings) -> Result<Value, String> {
     let png = render_png(&session.doc, settings)?;
     Ok(json!({"type": "image", "data": base64(&png), "mimeType": "image/png"}))
+}
+
+/// 比較画像の番号に使う 3×5 の数字（1〜6）。各行の下位 3 ビットが左から右の点。
+const DIGITS: [[u8; 5]; 6] = [
+    [0b010, 0b110, 0b010, 0b010, 0b111],
+    [0b110, 0b001, 0b010, 0b100, 0b111],
+    [0b110, 0b001, 0b010, 0b001, 0b110],
+    [0b101, 0b101, 0b111, 0b001, 0b001],
+    [0b111, 0b100, 0b110, 0b001, 0b110],
+    [0b011, 0b100, 0b110, 0b101, 0b010],
+];
+
+/// 複数の案を並べた比較画像（PNG）を作る。各案の左上に番号を描く。
+fn compose_comparison(tiles: &[Vec<u8>], size: u32) -> Result<Vec<u8>, String> {
+    use image::{Rgba, RgbaImage, imageops};
+    const GAP: u32 = 8;
+    let cols = tiles.len().min(3) as u32;
+    let rows = (tiles.len() as u32).div_ceil(cols);
+    let mut canvas = RgbaImage::from_pixel(
+        cols * size + (cols + 1) * GAP,
+        rows * size + (rows + 1) * GAP,
+        Rgba([156, 163, 175, 255]),
+    );
+    for (i, png) in tiles.iter().enumerate() {
+        let tile = image::load_from_memory(png)
+            .map_err(|e| format!("プレビューの読み込みに失敗しました: {e}"))?
+            .to_rgba8();
+        let (x, y) = (
+            GAP + (i as u32 % cols) * (size + GAP),
+            GAP + (i as u32 / cols) * (size + GAP),
+        );
+        let mut bg = RgbaImage::from_pixel(size, size, Rgba([243, 244, 246, 255]));
+        imageops::overlay(&mut bg, &tile, 0, 0);
+        imageops::replace(&mut canvas, &bg, x as i64, y as i64);
+        // 番号（濃い四角に白い数字）
+        let scale = (size / 64).max(2);
+        let (bw, bh) = (5 * scale, 7 * scale);
+        for dy in 0..bh {
+            for dx in 0..bw {
+                canvas.put_pixel(x + dx, y + dy, Rgba([17, 24, 39, 255]));
+            }
+        }
+        for (row, bits) in DIGITS[i.min(5)].iter().enumerate() {
+            for col in 0..3u32 {
+                if bits >> (2 - col) & 1 == 1 {
+                    for sy in 0..scale {
+                        for sx in 0..scale {
+                            canvas.put_pixel(
+                                x + (col + 1) * scale + sx,
+                                y + (row as u32 + 1) * scale + sy,
+                                Rgba([255, 255, 255, 255]),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    canvas
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .map_err(|e| format!("比較画像の作成に失敗しました: {e}"))?;
+    Ok(out)
 }
 
 fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
@@ -204,6 +267,69 @@ pub(crate) fn call_tool(
             }
             Ok(content)
         }
+        "compare_recipes" => {
+            let variants = args
+                .get("variants")
+                .and_then(Value::as_array)
+                .ok_or("variants に案（レシピ）の配列を指定してください")?;
+            if variants.is_empty() || variants.len() > 6 {
+                return Err(format!(
+                    "variants は 1〜6 個にしてください（受け取った数: {}）",
+                    variants.len()
+                ));
+            }
+            let mut notes = Vec::new();
+            let size = match arg_u64(args, "size")? {
+                Some(s) => clamp_noted("size", s, 64, 512, &mut notes) as u32,
+                None => 256,
+            };
+            let mut tiles = Vec::with_capacity(variants.len());
+            let mut lines = Vec::new();
+            for (i, v) in variants.iter().enumerate() {
+                let mut value = v.clone();
+                if let Some(o) = value.as_object_mut() {
+                    o.remove("preview");
+                }
+                let recipe =
+                    Recipe::from_value(value).map_err(|e| format!("案 {}: {e}", i + 1))?;
+                let mut doc = session.doc.clone();
+                let report = apply_recipe(&mut doc, &recipe);
+                tiles.push(render_png(
+                    &doc,
+                    ExportSettings {
+                        size,
+                        ..ExportSettings::default()
+                    },
+                )?);
+                let colors: Vec<String> = doc
+                    .used_colors_in_grid(&doc.generate_cells())
+                    .into_iter()
+                    .map(|(c, n)| format!("{c}×{n}"))
+                    .collect();
+                lines.push(format!(
+                    "案 {}: グリッド {} / 密度 {} / 使用色 {}\n{}",
+                    i + 1,
+                    serde_json::to_value(doc.grid.grid_type)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_default(),
+                    doc.grid.density,
+                    if colors.is_empty() { "なし".to_string() } else { colors.join(", ") },
+                    report_text(&report).trim_end()
+                ));
+            }
+            let png = compose_comparison(&tiles, size)?;
+            let body = format!(
+                "{} 案を並べました（左上から右へ、番号順。作業中の文書は変えていません）。\n\
+                 選んだ案は、同じレシピを apply_recipe で適用してください。\n\n{}",
+                variants.len(),
+                lines.join("\n\n")
+            );
+            Ok(vec![
+                text(&with_notes(body, &notes)),
+                json!({"type": "image", "data": base64(&png), "mimeType": "image/png"}),
+            ])
+        }
         "trace_image" => {
             let (rgba, w, h) = match (arg_str(args, "path"), arg_str(args, "data")) {
                 (Some(p), _) => {
@@ -334,7 +460,7 @@ pub(crate) fn call_tool(
                         .and_then(|e| e.to_str())
                         .map(str::to_ascii_lowercase)
                 })
-                .ok_or("format（svg / png / favicon）を指定してください")?;
+                .ok_or("format（svg / png / favicon / kit）を指定してください")?;
             let mut notes = Vec::new();
             let settings = parse_export_settings(args, 1024, MAX_EXPORT_SIZE, &mut notes)?;
             match format.as_str() {
@@ -351,9 +477,21 @@ pub(crate) fn call_tool(
                         &notes,
                     ))]);
                 }
+                "kit" => {
+                    let files = export_kit(&session.doc, &path, settings)?;
+                    return Ok(vec![text(&with_notes(
+                        format!(
+                            "バリエーション一式（{} ファイル）を書き出しました: {}\n{}",
+                            files.len(),
+                            path.display(),
+                            files.join(", ")
+                        ),
+                        &notes,
+                    ))]);
+                }
                 other => {
                     return Err(format!(
-                        "format {other} には対応していません（svg / png / favicon）"
+                        "format {other} には対応していません（svg / png / favicon / kit）"
                     ));
                 }
             }

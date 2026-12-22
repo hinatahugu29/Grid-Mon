@@ -117,6 +117,7 @@ pub struct PanelActions {
     pub copy_png: bool,
     pub copy_json: bool,
     pub export_favicon: bool,
+    pub export_kit: bool,
     pub selection_transform: Option<SelectionTransform>,
     pub delete_selection: bool,
     pub clear_selection: bool,
@@ -1066,6 +1067,13 @@ pub fn show_panel(ui: &mut egui::Ui, state: &mut PanelState<'_>) -> PanelActions
             }
             if ui.button(i18n::BTN_EXPORT_FAVICON).clicked() {
                 actions.export_favicon = true;
+            }
+            if ui
+                .button(i18n::BTN_EXPORT_KIT)
+                .on_hover_text("カラー・白地・単色の黒・単色の白・黒地に白を、SVG と PNG でまとめて書き出します")
+                .clicked()
+            {
+                actions.export_kit = true;
             }
         });
         ui.separator();

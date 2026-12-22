@@ -30,3 +30,25 @@ jobs:
             echo "::error file=THIRD-PARTY-LICENSES.txt::依存ライブラリと一覧が合っていません。cargo about generate --fail about.hbs -o THIRD-PARTY-LICENSES.txt で作り直してコミットしてください"
             exit 1
           fi
+
+  # macOS・Linux でもビルドとテストが通るかを確かめる（配布は Windows 版だけ。実機での動作確認はしていない）
+  build-other-platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libwayland-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - name: Build
+        run: cargo build --workspace --release
+      - name: Tests
+        run: cargo test --workspace --quiet

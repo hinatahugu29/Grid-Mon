@@ -85,11 +85,11 @@ pub(crate) fn tool_list() -> Value {
     let mut export_props = Map::new();
     export_props.insert(
         "path".into(),
-        json!({"type": "string", "description": "出力先ファイルパス（format が favicon のときは出力先ディレクトリ）"}),
+        json!({"type": "string", "description": "出力先ファイルパス（format が favicon・kit のときは出力先ディレクトリ）"}),
     );
     export_props.insert(
         "format".into(),
-        json!({"type": "string", "enum": ["svg", "png", "favicon"], "description": "省略時は拡張子から判断"}),
+        json!({"type": "string", "enum": ["svg", "png", "favicon", "kit"], "description": "省略時は拡張子から判断。kit はロゴのバリエーション一式（カラー・白地・単色の黒・単色の白・黒地に白の SVG / PNG）"}),
     );
     export_props.insert(
         "size".into(),
@@ -122,7 +122,7 @@ pub(crate) fn tool_list() -> Value {
         },
         {
             "name": "apply_recipe",
-            "description": "作業中の文書にレシピを適用する（差分として描き足す。Undo で戻せる）。引数はレシピそのもの（ops は必須、grid / symmetry / background / color は任意）。座標は描画領域に対する 0〜1 の割合（左上 [0,0]、右下 [1,1]）。主な op: rect {from,to}、ellipse {from,to}、circle {center,radius}、line {points}、point {at,size}、bucket {at}、text {rows,legend,region}、erase は各 op に \"erase\": true。どの op にも color（#rrggbb）を付けられる。詳しくは get_guide。結果の要約と文字の図を返し、警告があれば書き方を見直す。preview を true にするとプレビュー画像も返す。",
+            "description": "作業中の文書にレシピを適用する（差分として描き足す。Undo で戻せる）。引数はレシピそのもの（ops は必須、grid / symmetry / background / color は任意）。座標は描画領域に対する 0〜1 の割合（左上 [0,0]、右下 [1,1]）。主な op: rect {from,to}、ellipse {from,to}、circle {center,radius}、line {points}、point {at,size}、bucket {at}、text {rows,legend,region}、erase は各 op に \"erase\": true。どの op にも color（#rrggbb）を付けられる。palette で色に名前を付けると \"$名前\" で使える。詳しくは get_guide。結果の要約と文字の図を返し、警告があれば書き方を見直す。preview を true にするとプレビュー画像も返す。",
             "inputSchema": {"type": "object", "properties": {
                 "ops": {"type": "array", "items": {"type": "object"}, "description": "操作の配列。各要素は {\"op\": \"rect\", ...} の形。書き方は get_guide を参照"},
                 "grid": {"type": "object", "properties": {
@@ -132,11 +132,20 @@ pub(crate) fn tool_list() -> Value {
                 "symmetry": {"type": "string", "enum": symmetries},
                 "background": {"type": "string", "enum": backgrounds},
                 "color": {"type": "string", "description": "最初の描画色 #rrggbb"},
+                "palette": {"type": "object", "additionalProperties": {"type": "string"}, "description": "色に名前を付ける（例 {\"main\": \"#1e3a8a\"}）。レシピ内のどこでも \"$main\" と書くとその色になる。配色だけ変えた案を作るときに便利"},
                 "export": {"type": "object", "description": "書き出し設定（smooth_mode, smooth_scope, smooth_strength, corner, corner_style, corner_target, gap, trim, padding, merge_same_color, layer_groups）"},
                 "guides": {"type": "array", "items": {"type": "object"}, "description": "作図ガイド図形（kind: circle/rect/line/polygon、0〜1 座標）。交差領域がそのまま塗れるセルになる"},
                 "guides_only": {"type": "boolean", "description": "true にするとベースグリッドを使わず作図ガイドだけで分割する（Logo Grid モード）"},
                 "preview": {"type": "boolean", "description": "true ならプレビュー画像も返す"}
             }, "required": ["ops"]}
+        },
+        {
+            "name": "compare_recipes",
+            "description": "複数の案（レシピ）を、作業中の文書にそれぞれ試しに適用した結果を 1 枚の比較画像にして返す。作業中の文書は変えない。画像の各案には左上に番号（1〜）が付く。気に入った案は、同じレシピを apply_recipe で適用する。配色・密度・形の違う案を並べてユーザーに選んでもらうときに使う。",
+            "inputSchema": {"type": "object", "properties": {
+                "variants": {"type": "array", "minItems": 1, "maxItems": 6, "items": {"type": "object"}, "description": "案の配列（1〜6 個）。各要素は apply_recipe と同じ形のレシピ（ops は必須）"},
+                "size": {"type": "integer", "minimum": 64, "maximum": 512, "description": "各案の画像の一辺のピクセル数（既定 256）"}
+            }, "required": ["variants"]}
         },
         {
             "name": "trace_image",
@@ -184,7 +193,7 @@ pub(crate) fn tool_list() -> Value {
         },
         {
             "name": "export",
-            "description": "作業中の文書を SVG / PNG / favicon 一式に書き出す。",
+            "description": "作業中の文書を SVG / PNG / favicon 一式 / バリエーション一式（kit）に書き出す。",
             "inputSchema": {"type": "object", "properties": Value::Object(export_props), "required": ["path"]}
         }
     ])
