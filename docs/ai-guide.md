@@ -36,6 +36,20 @@ Grid-Mon は、幾何学的なグリッドのマスを塗ってロゴやマー�
 `export` には `corner`（角丸・フィレット半径、0〜4.0 セル分）、`corner_style`（`round` / `chamfer`）、`corner_target`（`both` / `outer` / `inner`）、`smooth_mode`（`off` / `diagonal` / `curve`、外殻スムージング）、`smooth_scope`（`outer` / `all`）、`smooth_strength`（0〜1.0、既定 0.5）、`gap`（0〜0.4）、`trim`、`padding`（0〜0.5）、`merge_same_color`、`layer_groups` を指定できます（`ops` 内の `"op": "export"` でも可）。
 `ops` は必須です。綴り間違いなどの知らない項目は無視し、そのことを警告で知らせるので、警告が出たら書き方を見直してください。
 
+**色に名前を付ける（`palette`）**: 同じ色を何度も書く代わりに、`palette` で名前を付けて `"$名前"` で使えます。
+配色だけを変えた案を作るときは `palette` だけを書き換えれば済みます。定義していない名前を使うとエラーになり、使える名前を知らせます。
+
+```json
+{
+  "palette": {"main": "#1e3a8a", "accent": "#facc15"},
+  "color": "$main",
+  "ops": [
+    {"op": "rect", "from": [0.2, 0.15], "to": [0.8, 0.85]},
+    {"op": "rect", "from": [0.45, 0.3], "to": [0.55, 0.7], "color": "$accent"}
+  ]
+}
+```
+
 ### グリッドの種類（`type`）
 
 | 値 | 内容 | 向いている図 |
@@ -234,6 +248,7 @@ grid-mon-cli render logo.json --svg logo.svg --trim --smooth diagonal --corner 0
 grid-mon-cli render logo.json --png logo.png --size 2048 --smooth curve --smooth-scope outer --smooth-strength 0.6  # 曲線スムージング書き出し
 grid-mon-cli render logo.json --png logo.png --size 2048 --gap 0.08 --layer-groups      # 隙間・サイズ指定
 grid-mon-cli render logo.json --favicon-dir dist_icons        # favicon.ico + 各サイズ PNG 一式
+grid-mon-cli render logo.json --kit-dir brand --size 1024     # バリエーション一式（カラー・白地・単色の黒・単色の白・黒地に白）
 grid-mon-cli trace art.webp --type square --density 128 -o art.json --png out.png  # 画像をトレース（PNG/JPEG/WebP/BMP）
 grid-mon-cli guide                                            # このガイド
 ```
@@ -247,13 +262,18 @@ grid-mon-cli guide                                            # このガイド
 
 `grid-mon-cli mcp` を MCP クライアントに登録すると、次のツールを使えます。
 
-`get_guide`、`new_document`、`open_document`、`apply_recipe`、`trace_image`、`render_preview`、
+`get_guide`、`new_document`、`open_document`、`apply_recipe`、`compare_recipes`、`trace_image`、`render_preview`、
 `describe`、`undo`、`redo`、`save_document`、`export`
 
 サーバーは「作業中の文書」を 1 つ持ちます。`apply_recipe` は差分として描き足すので、
 少しずつ適用して `render_preview`（`smooth_mode` / `smooth_scope` / `smooth_strength` / `corner` / `corner_style` / `corner_target` / `gap` / `trim` 等も指定可）で確かめながら進められます。
-`export` では `format` に `svg` / `png` / `favicon`（ディレクトリ出力）を指定できます。
-画像の `size` は `render_preview` が 16〜2048、`export` が 16〜8192 です。
+`compare_recipes` は、複数の案（`variants` にレシピを 1〜6 個）を作業中の文書にそれぞれ試しに適用し、
+番号付きの比較画像 1 枚と各案の要約を返します。作業中の文書は変えないので、ユーザーに案を選んでもらい、
+選ばれた案を `apply_recipe` で適用してください。
+`export` では `format` に `svg` / `png` / `favicon`・`kit`（どちらもディレクトリ出力）を指定できます。
+`kit` はカラー・白地・単色の黒・単色の白・黒地に白のバリエーション一式です。単色版では明るい側の色を抜いて絵柄を残します。
+画像の `size` は `render_preview` が 16〜2048、`export` が 16〜8192、`compare_recipes` が 64〜512 です。
+範囲外の数値は丸めて続け、そのことを「警告:」として返答の先頭で知らせます。
 「許可されたディレクトリ外のパス」というエラーは、ユーザーが読み書きできるフォルダーを制限しているという意味です。
 別の場所で試さず、使ってよいフォルダーをユーザーに確かめてください（相対パスはそのフォルダーが基準になります）。
 

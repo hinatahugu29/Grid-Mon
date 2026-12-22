@@ -193,13 +193,14 @@ AI クライアントを起動し直してから、チャットで次のよう�
 | `new_document` | 新しい文書にする（グリッドの種類・密度・対称・背景を指定可） |
 | `open_document` | 保存ファイル（JSON）を開いて作業中の文書にする |
 | `apply_recipe` | レシピ（描く操作の並び）を適用する。結果の要約と文字の図を返す（`preview` で画像も） |
+| `compare_recipes` | 複数の案（レシピ 1〜6 個）を試しに適用した比較画像（番号付き）と各案の要約を返す。作業中の文書は変えない |
 | `trace_image` | 画像（PNG / JPEG / WebP / BMP、パスか Base64）をグリッドへトレースする。要約とプレビュー画像を返す |
 | `render_preview` | プレビュー画像（PNG）と要約を返す（サイズ・トリム・外殻スムージング・角丸・面取り・隙間などを指定可） |
 | `describe` | 要約（グリッド・使用色・範囲・レイヤー）と文字の図を返す |
 | `undo` | 直前の `new_document` / `open_document` / `apply_recipe` / `trace_image` を取り消す |
 | `redo` | 直前の `undo` をやり直す |
 | `save_document` | Grid-Mon アプリで開ける保存ファイル（JSON）に書き出す |
-| `export` | SVG / PNG / favicon 一式に書き出す（PNG サイズ・トリム・外殻スムージング・角丸・面取り・隙間・レイヤー別 SVG 等を指定可） |
+| `export` | SVG / PNG / favicon 一式 / バリエーション一式（`kit`: カラー・白地・単色の黒・単色の白・黒地に白）に書き出す（PNG サイズ・トリム・外殻スムージング・角丸・面取り・隙間・レイヤー別 SVG 等を指定可） |
 
 基本の流れは「`new_document`（または `open_document` / `trace_image`）→ `apply_recipe` を少しずつ →
 `render_preview` で確かめる → `save_document` / `export`」です。

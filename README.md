@@ -96,6 +96,7 @@ AI（チャット AI・MCP 対応の AI・画像生成 AI）と組み合わせ�
   - `grid-mon.exe <ファイルパス>` の起動引数対応（保存 JSON・レシピ・画像を直接開ける）と公式アプリアイコン埋め込み
   - SVG は色ごとに `id="color-rrggbb"` を付与し、デザインツールで色単位に扱いやすい形で出力
   - **favicon セット書き出し**：`favicon.ico`（16/32/48/256px 同梱）＋ 16/32/180/192/512/1024px の PNG
+  - **バリエーション一式の書き出し**：カラー・白地・単色の黒・単色の白・黒地に白を SVG / PNG でまとめて出力（単色版は明るい側の色を抜いて絵柄を残す）。CLI は `--kit-dir`、MCP は `export` の `format: "kit"`
 
 ![非破壊の仕上がり効果比較（角丸・面取り・外殻スムージング）](docs/images/finish-effects.png)
 
@@ -217,8 +218,8 @@ grid-mon-cli apply recipe.json -o out.json --strict
 ### MCP サーバー
 
 `grid-mon-cli mcp` で MCP サーバーとして起動します。Claude Desktop や Claude Code などの MCP クライアントから、
-`get_guide` / `new_document` / `open_document` / `apply_recipe` / `trace_image`（画像をグリッドへトレース）/
-`render_preview`（プレビュー画像を返す）/ `describe` / `undo` / `redo` / `save_document` / `export`（SVG / PNG / favicon 一式、外殻スムージング・角丸・面取り・隙間・レイヤーグループ対応）を使えます。
+`get_guide` / `new_document` / `open_document` / `apply_recipe` / `compare_recipes`（複数の案を比較画像で並べる）/ `trace_image`（画像をグリッドへトレース）/
+`render_preview`（プレビュー画像を返す）/ `describe` / `undo` / `redo` / `save_document` / `export`（SVG / PNG / favicon 一式 / バリエーション一式、外殻スムージング・角丸・面取り・隙間・レイヤーグループ対応）を使えます。
 Claude Code・Claude Desktop・Cursor・VS Code・Codex CLI・Gemini CLI への登録方法、つながったかの確かめ方、
 うまくいかないときの対処は **[docs/mcp-setup.md](docs/mcp-setup.md)** にまとめています。
 `grid-mon-cli mcp --workspace-root <フォルダー>` で起動すると、読み書きをそのフォルダーの中だけに制限できます。

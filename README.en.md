@@ -100,6 +100,7 @@ Install [Rust](https://www.rust-lang.org/tools/install) (a version that supports
   - Open a file from the command line with `grid-mon.exe <path>` (saved documents, recipes or images). The app icon is embedded.
   - SVG paths get `id="color-rrggbb"` per colour, so design tools can handle each colour separately.
   - **Favicon set export**: `favicon.ico` (16/32/48/256 px) plus 16/32/180/192/512/1024 px PNGs.
+  - **Logo variation kit export**: color, color on white, black only, white only and white on black, as SVG / PNG in one go (the single-color versions knock out the lighter colors so the design stays readable). CLI: `--kit-dir`; MCP: `export` with `format: "kit"`.
 
 ![Non-destructive Finish Effects Comparison (Round Fillet, Chamfer, Outline Smoothing)](docs/images/finish-effects.png)
 
@@ -222,7 +223,7 @@ grid-mon-cli apply recipe.json -o out.json --strict
 
 `grid-mon-cli mcp` starts an MCP server. MCP clients such as Claude Desktop and Claude Code can then use
 `get_guide` / `new_document` / `open_document` / `apply_recipe` / `trace_image` (trace an image onto the grid) /
-`render_preview` (returns a preview image) / `describe` / `undo` / `redo` / `save_document` / `export` (SVG / PNG / favicon set, with outline smoothing, rounded corners, chamfers, gaps and layer groups).
+`compare_recipes` (shows several candidate recipes side by side in one image) / `render_preview` (returns a preview image) / `describe` / `undo` / `redo` / `save_document` / `export` (SVG / PNG / favicon set / variation kit, with outline smoothing, rounded corners, chamfers, gaps and layer groups).
 How to register it in Claude Code, Claude Desktop, Cursor, VS Code, Codex CLI and Gemini CLI, how to check the connection,
 and troubleshooting are in **[docs/mcp-setup.md](docs/mcp-setup.md)** (Japanese).
 Start it with `grid-mon-cli mcp --workspace-root <dir>` to restrict file access to that directory.
