@@ -2,7 +2,7 @@
 
 use gridmark_core::document::{Background, Document, Symmetry};
 use gridmark_core::export_common::{CornerStyle, CornerTarget, SmoothMode, SmoothScope};
-use gridmark_core::grids::GridType;
+use gridmark_core::grids::{GridParams, GridType};
 use gridmark_core::script::{Recipe, apply_recipe};
 use serde_json::{Value, json};
 
@@ -89,14 +89,37 @@ fn arg_f64(args: &Value, key: &str) -> Result<Option<f64>, String> {
         .ok_or_else(|| format!("{key} は数値で指定してください（受け取った値: {v}）"))
 }
 
+/// 範囲外の数値を丸める。丸めたときは、渡した側（AI）が気づけるよう警告文を残す。
+fn clamp_noted(key: &str, v: u64, min: u64, max: u64, notes: &mut Vec<String>) -> u64 {
+    let c = v.clamp(min, max);
+    if c != v {
+        notes.push(format!(
+            "{key} {v} は範囲外のため {c} にしました（{min}〜{max}）"
+        ));
+    }
+    c
+}
+
+/// 警告を本文の先頭に付ける（読み飛ばされないように）。
+fn with_notes(body: String, notes: &[String]) -> String {
+    if notes.is_empty() {
+        return body;
+    }
+    let head: Vec<String> = notes.iter().map(|n| format!("警告: {n}")).collect();
+    format!("{}\n\n{body}", head.join("\n"))
+}
+
 fn parse_export_settings(
     args: &Value,
     default_size: u32,
     max_size: u32,
+    notes: &mut Vec<String>,
 ) -> Result<ExportSettings, String> {
     Ok(ExportSettings {
-        size: arg_u64(args, "size")?
-            .map_or(default_size, |s| s.clamp(16, max_size as u64) as u32),
+        size: match arg_u64(args, "size")? {
+            Some(s) => clamp_noted("size", s, 16, max_size as u64, notes) as u32,
+            None => default_size,
+        },
         trim: arg_bool(args, "trim")?,
         padding: arg_f64(args, "padding")?,
         gap: arg_f64(args, "gap")?,
@@ -119,13 +142,17 @@ pub(crate) fn call_tool(
     match name {
         "get_guide" => Ok(vec![text(GUIDE)]),
         "new_document" => {
+            let mut notes = Vec::new();
             let mut doc = Document::default();
             if let Some(t) = parse_enum::<GridType>(args, "grid_type")? {
                 doc.grid.grid_type = t;
             }
             if let Some(d) = arg_u64(args, "density")? {
-                doc.grid.density = d.min(u32::MAX as u64) as u32;
-                doc.grid.density = doc.grid.clamped_density();
+                let (min, max) = (
+                    GridParams::MIN_DENSITY as u64,
+                    doc.grid.max_density() as u64,
+                );
+                doc.grid.density = clamp_noted("density", d, min, max, &mut notes) as u32;
             }
             if let Some(s) = parse_enum::<Symmetry>(args, "symmetry")? {
                 doc.symmetry = s;
@@ -136,9 +163,9 @@ pub(crate) fn call_tool(
             session.push_undo();
             session.doc = doc;
             session.path = None;
-            Ok(vec![text(&format!(
-                "新しい文書を作りました。\n\n{}",
-                summary(&session.doc, 0)
+            Ok(vec![text(&with_notes(
+                format!("新しい文書を作りました。\n\n{}", summary(&session.doc, 0)),
+                &notes,
             ))])
         }
         "open_document" => {
@@ -186,14 +213,27 @@ pub(crate) fn call_tool(
                 (None, Some(d)) => decode_image(&base64_decode(d)?)?,
                 (None, None) => return Err("path か data のどちらかを指定してください".into()),
             };
+            let mut notes = Vec::new();
+            let grid_type = parse_enum::<GridType>(args, "grid_type")?;
+            let max = grid_type
+                .unwrap_or(session.doc.grid.grid_type)
+                .max_density() as u64;
             let mut req = TraceRequest {
-                grid_type: parse_enum::<GridType>(args, "grid_type")?,
-                density: arg_u64(args, "density")?.map(|d| d.min(u32::MAX as u64) as u32),
+                grid_type,
+                density: arg_u64(args, "density")?.map(|d| {
+                    clamp_noted(
+                        "density",
+                        d,
+                        GridParams::MIN_DENSITY as u64,
+                        max,
+                        &mut notes,
+                    ) as u32
+                }),
                 new_layer: arg_bool(args, "new_layer")?.unwrap_or(false),
                 ..TraceRequest::default()
             };
             if let Some(c) = arg_u64(args, "colors")? {
-                req.colors = c.min(64) as usize;
+                req.colors = clamp_noted("colors", c, 0, 64, &mut notes) as usize;
             }
             if let Some(b) = arg_bool(args, "ignore_white")? {
                 req.ignore_white = b;
@@ -221,10 +261,9 @@ pub(crate) fn call_tool(
                 }
             };
             session.push_undo_if_changed(before);
-            let mut content = vec![text(&format!(
-                "{}\n{}",
-                result.text(),
-                summary(&session.doc, 0)
+            let mut content = vec![text(&with_notes(
+                format!("{}\n{}", result.text(), summary(&session.doc, 0)),
+                &notes,
             ))];
             if preview {
                 content.push(preview_image(
@@ -238,15 +277,20 @@ pub(crate) fn call_tool(
             Ok(content)
         }
         "render_preview" => {
-            let settings = parse_export_settings(args, DEFAULT_PREVIEW_SIZE, 2048)?;
+            let mut notes = Vec::new();
+            let settings = parse_export_settings(args, DEFAULT_PREVIEW_SIZE, 2048, &mut notes)?;
             Ok(vec![
                 preview_image(session, settings)?,
-                text(&summary(&session.doc, 0)),
+                text(&with_notes(summary(&session.doc, 0), &notes)),
             ])
         }
         "describe" => {
-            let n = arg_u64(args, "text_size")?.unwrap_or(0).min(96) as usize;
-            Ok(vec![text(&summary(&session.doc, n))])
+            let mut notes = Vec::new();
+            let n = match arg_u64(args, "text_size")? {
+                Some(v) => clamp_noted("text_size", v, 0, 96, &mut notes) as usize,
+                None => 0,
+            };
+            Ok(vec![text(&with_notes(summary(&session.doc, n), &notes))])
         }
         "undo" => match session.history.undo(session.snapshot()) {
             Some(prev) => {
@@ -291,16 +335,20 @@ pub(crate) fn call_tool(
                         .map(str::to_ascii_lowercase)
                 })
                 .ok_or("format（svg / png / favicon）を指定してください")?;
-            let settings = parse_export_settings(args, 1024, MAX_EXPORT_SIZE)?;
+            let mut notes = Vec::new();
+            let settings = parse_export_settings(args, 1024, MAX_EXPORT_SIZE, &mut notes)?;
             match format.as_str() {
                 "svg" => export_svg(&session.doc, &path, settings)?,
                 "png" => export_png(&session.doc, &path, settings)?,
                 "favicon" => {
                     let files = export_favicon(&session.doc, &path, settings)?;
-                    return Ok(vec![text(&format!(
-                        "favicon 一式（{} ファイル）を書き出しました: {}",
-                        files.len(),
-                        path.display()
+                    return Ok(vec![text(&with_notes(
+                        format!(
+                            "favicon 一式（{} ファイル）を書き出しました: {}",
+                            files.len(),
+                            path.display()
+                        ),
+                        &notes,
                     ))]);
                 }
                 other => {
@@ -309,7 +357,10 @@ pub(crate) fn call_tool(
                     ));
                 }
             }
-            Ok(vec![text(&format!("書き出しました: {}", path.display()))])
+            Ok(vec![text(&with_notes(
+                format!("書き出しました: {}", path.display()),
+                &notes,
+            ))])
         }
         other => Err(format!("不明なツール: {other}")),
     }

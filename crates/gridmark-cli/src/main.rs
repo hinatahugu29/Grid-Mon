@@ -131,11 +131,20 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
                     .parse()
                     .map_err(|_| "--size は整数で指定してください".to_string())?;
                 a.export.size = s.clamp(16, MAX_EXPORT_SIZE);
+                if a.export.size != s {
+                    eprintln!(
+                        "警告: --size {s} は範囲外のため {} にしました（16〜{MAX_EXPORT_SIZE}）",
+                        a.export.size
+                    );
+                }
             }
             "--text-size" => {
                 let n: usize = value("--text-size")?
                     .parse()
                     .map_err(|_| "--text-size は整数で指定してください".to_string())?;
+                if n > 96 {
+                    eprintln!("警告: --text-size {n} は範囲外のため 96 にしました（0〜96）");
+                }
                 a.text_size = Some(n.min(96));
             }
             "--trim" => a.export.trim = Some(true),

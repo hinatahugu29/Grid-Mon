@@ -274,6 +274,65 @@ mod tests {
     }
 
     #[test]
+    fn out_of_range_numbers_are_clamped_with_a_warning() {
+        let mut s = Session::new(None);
+        let text_of = |r: &Value| -> String {
+            r["result"]["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|c| c["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let r = call(
+            &mut s,
+            1,
+            "tools/call",
+            json!({"name": "new_document", "arguments": {"grid_type": "rings", "density": 999}}),
+        );
+        assert_eq!(s.doc.grid.density, 32);
+        assert!(text_of(&r).starts_with("警告: density 999 は範囲外のため 32 にしました"));
+
+        let r = call(
+            &mut s,
+            2,
+            "tools/call",
+            json!({"name": "render_preview", "arguments": {"size": 10}}),
+        );
+        assert!(text_of(&r).contains("警告: size 10 は範囲外のため 16 にしました"));
+
+        let r = call(
+            &mut s,
+            3,
+            "tools/call",
+            json!({"name": "describe", "arguments": {"text_size": 500}}),
+        );
+        assert!(text_of(&r).contains("警告: text_size 500 は範囲外のため 96 にしました"));
+
+        let dir = std::env::temp_dir().join(format!("gridmon-clamp-{}", std::process::id()));
+        let path = dir.join("tiny.png");
+        let r = call(
+            &mut s,
+            4,
+            "tools/call",
+            json!({"name": "export", "arguments": {"path": path.to_string_lossy(), "size": 0}}),
+        );
+        assert_eq!(r["result"]["isError"], false);
+        assert!(text_of(&r).contains("警告: size 0 は範囲外のため 16 にしました"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 範囲内なら警告は付かない
+        let r = call(
+            &mut s,
+            5,
+            "tools/call",
+            json!({"name": "new_document", "arguments": {"grid_type": "square", "density": 64}}),
+        );
+        assert!(!text_of(&r).contains("警告"));
+    }
+
+    #[test]
     fn integer_and_bool_arguments_are_strict() {
         let a = json!({"n": 16, "f": 16.0, "s": " 24 ", "neg": -1, "frac": 1.5, "word": "abc", "b": true, "bs": "false", "bn": 1});
         assert_eq!(arg_u64(&a, "n").unwrap(), Some(16));

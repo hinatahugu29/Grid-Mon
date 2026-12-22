@@ -18,3 +18,15 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests
         run: cargo test --workspace --quiet
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+      - name: Third-party license list is up to date
+        shell: bash
+        run: |
+          cargo about generate --fail about.hbs -o THIRD-PARTY-LICENSES.txt
+          if ! git diff --quiet -- THIRD-PARTY-LICENSES.txt; then
+            git diff --stat -- THIRD-PARTY-LICENSES.txt
+            echo "::error file=THIRD-PARTY-LICENSES.txt::依存ライブラリと一覧が合っていません。cargo about generate --fail about.hbs -o THIRD-PARTY-LICENSES.txt で作り直してコミットしてください"
+            exit 1
+          fi

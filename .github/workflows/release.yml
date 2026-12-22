@@ -15,6 +15,9 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
       - name: Package Windows x64 zip
         shell: powershell
         run: powershell -ExecutionPolicy Bypass -File scripts\package.ps1
